@@ -1,0 +1,878 @@
+%arhur.faria@ufu.br, gustavo.ventino01@ufu.br
+% Projeto no Overleaf: ES-SEGURO-UFU-2026 - GRUPO 4
+\documentclass[12pt]{article}
+
+% The Overleaf log reported \normalsfcodes as undefined (babel and \@outputpage
+% use it). This only defines it when the kernel has not, with the usual values.
+\makeatletter
+\providecommand{\normalsfcodes}{\nonfrenchspacing}
+\makeatother
+
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil]{babel}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{longtable}
+\usepackage{indentfirst}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue]{hyperref}
+
+% Links to the rows of the appendix tables: \rf{02} gives a link to RF02, and
+% the same for threats (\reft) and abuse cases (\reca). The row targets are
+% created by \rftarget, \ttarget and \catarget in the appendix.
+\newcommand{\rf}[1]{\hyperlink{rf#1}{RF#1}}
+\newcommand{\reft}[1]{\hyperlink{t#1}{T#1}}
+\newcommand{\reca}[1]{\hyperlink{ca#1}{CA#1}}
+\newcommand{\rr}[1]{\hyperlink{r#1}{R#1}}
+\newcommand{\rc}[1]{\hyperlink{c#1}{C#1}}
+\newcommand{\rrtarget}[1]{\hypertarget{r#1}{R#1}}
+\newcommand{\rctarget}[1]{\hypertarget{c#1}{C#1}}
+\newcommand{\rftarget}[1]{\hypertarget{rf#1}{RF#1}}
+\newcommand{\ttarget}[1]{\hypertarget{t#1}{T#1}}
+\newcommand{\catarget}[1]{\hypertarget{ca#1}{CA#1}}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\sloppy
+
+% sbc-template.sty sets \flushbottom, which stretches the glue around headings
+% and [H] floats when a float does not fit at the bottom of the page.
+\raggedbottom
+
+\title{Da modelagem de ameaças à verificação: segurança de ponta a ponta em uma plataforma de impressão 3D sob demanda}
+
+\author{Arthur Faria Silva\inst{1}, Gustavo Duarte Ventino\inst{1}}
+
+\address{Programa de Pós-Graduação em Ciência da Computação (PPGCO)\\
+  Universidade Federal de Uberlândia (UFU), Uberlândia, MG, Brasil
+  \email{\{arhur.faria,gustavo.ventino01\}@ufu.br}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+  This paper reports the security engineering of an on-demand 3D printing
+  platform, from threat modeling to vulnerability verification. The STRIDE
+  analysis produced 22 threats and 8 abuse cases, the risk assessment covered 26
+  risks, and 22 controls were mapped to the NIST CSF 2.0 functions. The critical risks became security
+  requirements and architecture decisions, which were implemented in Go with
+  security tests written before the code. Verification combined OWASP ZAP with
+  extensive manual testing of the application. The automated scan found
+  configuration issues and one false positive, while the most severe flaws, an
+  integer overflow in pricing and a denial of service in file upload, were
+  found by manual testing and then confirmed in the code, beyond the reach of
+  the scanner. Finally, the audit log feeds intrusion
+  detection rules, and the activities of every stage form a DevSecOps pipeline.
+\end{abstract}
+
+\begin{resumo}
+  Este artigo relata a engenharia de segurança de uma plataforma de impressão
+  3D sob demanda, da modelagem de ameaças à verificação de vulnerabilidades.
+  A modelagem com o STRIDE resultou em 22 ameaças e 8 casos de abuso, a
+  avaliação cobriu 26 riscos e 22 controles foram mapeados para as funções do
+  NIST CSF 2.0. Os riscos críticos
+  deram origem a requisitos de segurança e decisões de arquitetura, implementados em
+  Go com testes de segurança escritos antes do código. A verificação combinou
+  o OWASP ZAP com testes manuais extensivos da aplicação. A varredura
+  automática achou problemas de configuração e um falso positivo, e as falhas
+  mais graves, um estouro de inteiro no preço e uma negação de serviço no envio
+  de arquivos, apareceram nos testes manuais e foram confirmadas no código,
+  fora do alcance da ferramenta. Por fim,
+  o log de auditoria alimenta regras de detecção de intrusões, e as atividades
+  de todas as etapas compõem um pipeline DevSecOps.
+\end{resumo}
+
+\newpage
+\section{Introdução}
+Plataformas de impressão 3D sob demanda recebem dos clientes modelos que descrevem peças ainda não patenteadas. Por isso, um arquivo STL ou um desenho técnico vazado revela um segredo industrial que não volta a ser sigiloso depois da exposição. Nesse cenário, a quebra de controle de acesso, que ocupa o primeiro lugar do OWASP Top 10:2025 \cite{owasptop10}, é justamente a falha que ameaça tais projetos, pois basta trocar um identificador na URL para pedir a peça de outro cliente, mesmo sendo um usuário comum.
+
+Diante desse risco, cada fase do ciclo de segurança conta com referenciais próprios. O STRIDE \cite{shostack2014} organiza a busca por ameaças em seis categorias, enquanto o NIST CSF 2.0 \cite{nistcsf2} agrupa os resultados esperados em seis funções e sustenta, assim, a avaliação e o tratamento dos riscos. Já o OWASP ASVS \cite{owaspasvs} lista requisitos verificáveis para aplicações, e o OWASP ZAP \cite{zap} automatiza parte da verificação. Como cada referencial cobre apenas uma fase, o desafio está em encadear os resultados, de modo que uma ameaça modelada possa ser seguida até o risco, o requisito, a decisão de arquitetura, o teste e o achado correspondentes.
+
+Mesmo com esses referenciais, tratar a segurança só depois do código sai caro, pois uma decisão de arquitetura tomada tardiamente obriga a mudar muitos pontos do sistema, e qualquer ajuste esquecido mantém o risco. Por isso, o ciclo completo, da modelagem de ameaças à verificação de vulnerabilidades, é percorrido aqui em um único sistema, e a saída de cada fase serve de entrada para a seguinte, em vez de atividades independentes.
+
+Nesse contexto, o sistema estudado é uma plataforma de impressão 3D sob demanda, implementada em Go. Inicialmente, a modelagem de ameaças com o STRIDE \cite{shostack2014} resultou em 22 ameaças e 8 casos de abuso. Em seguida, a análise identificou 26 riscos, tratados por 22 controles alinhados ao NIST CSF 2.0 \cite{nistcsf2}. Os riscos críticos deram origem a requisitos de segurança e decisões de arquitetura, e dois desses requisitos foram implementados com testes escritos antes do código. Por fim, a verificação combinou o OWASP ZAP \cite{zap} com testes manuais extensivos da aplicação. Nessa etapa, a varredura automática encontrou problemas de configuração e um falso positivo, enquanto as duas falhas mais graves, um estouro de inteiro no preço e uma negação de serviço no envio de arquivos, apareceram nos testes manuais e foram confirmadas no código, pois a ferramenta não entende regra de negócio.
+
+Para tornar esse encadeamento visível, cada item recebe um rótulo (T para ameaças, CA para casos de abuso, R para riscos, C para controles e RS para requisitos), e as tabelas do apêndice permitem abrir cada um deles a partir do texto. Um exemplo é o \reca{01}, em que o atacante troca o identificador na URL. Esse caso corresponde à ameaça \reft{14}, ao risco \rr{14}, ao requisito RS01 e ao controle \rc{01}, e o teste TS02 da Seção~\ref{sec:implementacao} confere que o acesso é negado, mesmo quando a requisição indica o outro cliente.
+
+O restante do artigo está organizado da seguinte forma. A Seção~\ref{sec:ameacas} apresenta o sistema e a modelagem de ameaças, e a Seção~\ref{sec:riscos} trata da análise e do tratamento dos riscos. Em seguida, a Seção~\ref{sec:arquitetura} descreve a arquitetura segura, ao passo que a Seção~\ref{sec:implementacao} mostra a implementação e os testes de segurança. Já a Seção~\ref{sec:verificacao} relata a verificação de vulnerabilidades, a Seção~\ref{sec:deteccao} trata da detecção de intrusões e do pipeline DevSecOps e, por fim, a Seção~\ref{sec:licoes} reúne as lições aprendidas, antes da conclusão.
+
+\newpage
+\section{O sistema e a modelagem de ameaças}
+\label{sec:ameacas}
+
+O sistema analisado permite que o cliente envie um arquivo STL (\rf{02}) e, quando precisa de montagem, um desenho técnico em PDF. Depois de escolher material, cor e acabamento, ele recebe um orçamento calculado após o fatiamento e a análise de manufaturabilidade (\textit{design for manufacturing}, DFM), paga pelo \textit{gateway} de pagamento (\rf{08}) e acompanha a produção e a entrega. Quando a análise exige revisão humana, o pedido aguarda a aprovação de um técnico (\rf{20}). Ao todo, os 24 requisitos funcionais (\rf{01} a \rf{24}), listados na Tabela~\ref{tab:ap-rf}, envolvem quatro perfis: cliente, técnico de produção, atendente de suporte e administrador. Entre os dados manipulados, o ativo mais sensível são os projetos dos clientes, que podem conter segredos industriais ainda não patenteados.
+
+Nesse cenário, cada perfil tem permissões distintas. O cliente envia arquivos, configura, paga, acompanha, cancela e avalia apenas os próprios pedidos. Já o atendente de suporte consulta os pedidos, responde chamados e altera dados de entrega. O técnico de produção, por sua vez, acessa os arquivos dos clientes, emite o laudo DFM, aprova ou reprova projetos e atualiza o status de produção. Por fim, o administrador gerencia preços, descontos, materiais, estoque e contas internas, mas não aprova projetos nem edita laudos.
+
+Quanto aos recursos protegidos, o inventário do sistema reúne 16 elementos, dos quais 13 foram marcados como ativos importantes, isto é, aqueles cujo acesso, alteração, destruição ou indisponibilidade indevidos causaria prejuízo. Entre eles estão os arquivos STL e PDF, as credenciais e sessões, os dados pessoais e de pagamento, os laudos DFM, o painel interno, os servidores de processamento e os logs de auditoria. Ficaram de fora as avaliações e mensagens de suporte, a aplicação web e os serviços externos.
+
+Para visualizar o funcionamento, a Figura~\ref{fig:visao} mostra os componentes e o fluxo principal. A aplicação web recebe o cliente e o painel recebe a equipe interna, e ambos chegam à API, que se comunica com o banco de dados, o armazenamento de arquivos, os servidores de processamento e os serviços externos. No fluxo principal, o usuário faz login (\rf{01}) e envia o STL (\rf{02}), que é gravado no armazenamento. Os servidores de processamento geram a visualização prévia (\rf{03}) enquanto o cliente escolhe material, cor, qualidade, acabamento e montagem (\rf{04}, \rf{05}, \rf{21} e \rf{22}). Em seguida, o sistema fatia o modelo, faz a análise DFM (\rf{19}), calcula o orçamento (\rf{06}, \rf{23} e \rf{24}) e cota o frete (\rf{07}). Se a análise exige revisão humana, o pedido fica em ``Aguardando Revisão Técnica'' até a aprovação de um técnico no painel interno (\rf{20}). Depois do pagamento (\rf{08}), a produção começa e o status é atualizado (\rf{12}). Nessa fase, a transportadora envia as atualizações de rastreio à API, e as falhas de impressão, de envio, de estoque e de contato geram notificações (\rf{14} a \rf{17}). Por último, o cliente consulta o histórico (\rf{09}), cancela pedidos (\rf{10}), contata o suporte (\rf{11}) e avalia o serviço (\rf{13}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{visao-geral-do-sistema.png}
+\caption{Visão geral dos componentes e do fluxo do sistema. Fonte: Do Autor.
+\href{https://gist.githubusercontent.com/gventino/16f760ee26b4ffb71f635e2e93cd0944/raw/69be0525962155d1bd62f6d6678a6d64b3fc6de8/visao-geral-do-sistema.png}{Abrir em tamanho original}}
+\label{fig:visao}
+\end{figure}
+
+Em seguida, a modelagem seguiu o STRIDE \cite{shostack2014}, que organiza a análise em seis categorias. Cada categoria foi aplicada aos componentes e aos fluxos do sistema, o que resultou em 22 ameaças, distribuídas como mostra a Tabela~\ref{tab:stride} e detalhadas na Tabela~\ref{tab:ap-t}. O \textit{tampering} reúne o maior grupo (5), com a adulteração de preço (\reft{07}), de desconto (\reft{08}) e do status de pedidos de terceiros (\reft{06}). Já a \textit{elevation of privilege} tem apenas duas ameaças, mas ambas alcançam muitos usuários, pois a \reft{21} possibilita a execução de código nos servidores de processamento e a \reft{22} deixa o cliente aprovar a própria peça.
+
+\begin{table}[H]
+\centering
+\caption{Ameaças por categoria do STRIDE. Fonte: Do Autor}
+\label{tab:stride}
+\begin{tabularx}{\textwidth}{|l|c|L|}
+\hline
+\textbf{Categoria} & \textbf{Ameaças} & \textbf{Exemplo} \\
+\hline
+\textit{Spoofing} & 4 & Atacante se passa por técnico para aprovar projetos \\
+\hline
+\textit{Tampering} & 5 & Cliente adultera a requisição para alterar o preço \\
+\hline
+\textit{Repudiation} & 4 & Técnico nega ter aprovado uma peça com falha \\
+\hline
+\textit{Information Disclosure} & 4 & Projeto de um cliente exposto a outro \\
+\hline
+\textit{Denial of Service} & 3 & Modelos de alta densidade sobrecarregam o processamento \\
+\hline
+\textit{Elevation of Privilege} & 2 & Cliente aprova a revisão técnica da própria peça \\
+\hline
+\end{tabularx}
+\end{table}
+
+Em detalhe, as quatro ameaças de \textit{spoofing} (\reft{01} a \reft{04}) cobrem o sequestro de sessão, o golpe ao suporte, o falso técnico no painel e a falsificação da transportadora. As cinco de \textit{tampering} (\reft{05} a \reft{09}) tratam do STL, do status do pedido, do orçamento, do desconto e do laudo. Já as de \textit{repudiation} (\reft{10} a \reft{13}) dizem respeito a pagamento, cancelamento, aprovação técnica e avaliações sem registro auditável. As de \textit{information disclosure} (\reft{14} a \reft{17}) envolvem o armazenamento de STL, os dados de pagamento, o histórico dos clientes e os desenhos em PDF. Por fim, as de \textit{denial of service} (\reft{18} a \reft{20}) vão da força bruta no login à sobrecarga do processamento por modelos de alta densidade.
+
+Além disso, as ameaças foram complementadas por 8 casos de abuso (\reca{01} a \reca{08}), listados na Tabela~\ref{tab:ap-ca}, que descrevem o ator, as condições e o fluxo de cada ataque. O \reca{01} ilustra o método: o atacante cria uma conta, envia um arquivo qualquer e observa o endereço do próprio envio no visualizador 3D. Em seguida, troca o identificador nesse endereço e baixa os projetos de outros clientes. Esse cenário dá origem ao risco \rr{14} e ao requisito RS01, tratados nas Seções~\ref{sec:riscos} e~\ref{sec:arquitetura}. Já os cenários \reca{02} (arquivo STL malicioso), \reca{05} (autoaprovação da revisão técnica) e \reca{07} (sobrecarga do processamento) alimentam as outras duas decisões de arquitetura (D02 e D03).
+
+Os demais casos seguem a mesma estrutura de ator, condições, fluxo e impacto. No \reca{03}, o cliente intercepta a requisição de \textit{checkout} e altera o preço ou a quantidade, o que só funciona se o servidor aceitar valores enviados pelo navegador. Já no \reca{04}, um golpista com nome, CPF e número do pedido convence o suporte a trocar o endereço de entrega. Por sua vez, no \reca{06}, a numeração sequencial permite cancelar em série os pedidos de um concorrente sem que a empresa identifique o autor. Por fim, no \reca{08}, um ex-funcionário ou invasor com as credenciais de um técnico altera o laudo e aprova a peça, e a falta de registro impede apurar a autoria.
+
+Entre todos esses cenários, as ameaças de maior alcance são a execução de código nos servidores de processamento (\reft{21}) e a exposição dos projetos (\reft{14} e \reft{17}), já que um projeto vazado não pode ser recuperado. Também atingem todos os clientes o acesso indevido ao painel interno (\reft{03} e \reft{22}) e a alteração do status de pedidos de terceiros (\reft{06}). Por outro lado, a autoaprovação da revisão técnica (\reft{22}) é difícil de classificar, pois \textit{tampering} e \textit{elevation of privilege} se misturam: o cliente adultera a requisição para obter um privilégio que não possui.
+
+Por fim, a modelagem apontou as medidas de proteção que orientam as seções seguintes: isolar os servidores de processamento e restringir o tamanho e a complexidade dos arquivos, conferir na API o dono de cada pedido e arquivo, recalcular no servidor preço, desconto e frete, exigir MFA no painel interno e registrar aprovações, cancelamentos e pagamentos, confirmar pelo canal cadastrado a troca de endereço e limitar as tentativas de login por conta e por IP, sem bloqueio permanente.
+
+\newpage
+\section{Análise e tratamento de riscos}
+\label{sec:riscos}
+
+Para priorizar os riscos, a análise usou duas escalas de 1 a 4, uma para a probabilidade e outra para o impacto. A pontuação é o produto das duas e define quatro níveis: baixo (1 a 3), médio (4 a 7), alto (8 a 11) e crítico (12 a 16). Como essa avaliação ocorre antes da implementação, as condições dos casos de abuso foram tratadas como plausíveis, e não como certas, de modo que nenhuma ameaça recebeu probabilidade 4. A probabilidade 3 foi atribuída quando o ataque pode ser feito com ferramentas comuns, como navegador, \textit{proxy}, \textit{script} ou listas de senhas vazadas, ao passo que a 2 indica dependência de uma falha específica de configuração ou de implementação, de capacidade técnica ou de acesso interno. Da mesma forma, o impacto 4 ficou reservado a eventos irreversíveis ou que atingem todos os clientes de uma vez, como o vazamento de projetos ou a parada do serviço.
+
+Como resultado, o registro reúne 26 riscos, dos quais 6 são críticos, 7 altos, 12 médios e 1 baixo, todos listados na Tabela~\ref{tab:ap-r}. Os seis críticos, que aparecem também na Tabela~\ref{tab:criticos}, têm probabilidade 3 e impacto 4, e se reduzem a três causas. A primeira é a falta de permissão por objeto (\rr{06}, \rr{14} e \rr{17}), a segunda são os privilégios do painel interno (\rr{03} e \rr{22}) e a terceira é a disponibilidade do processamento (\rr{20}). Quanto à distribuição geral, a Tabela~\ref{tab:matriz} mostra que 14 riscos têm probabilidade 3, 12 têm probabilidade 2 e nenhum chega a 1 ou a 4.
+
+\begin{table}[H]
+\centering
+\caption{Riscos críticos. Fonte: Do Autor}
+\label{tab:criticos}
+\begin{tabularx}{\textwidth}{|l|L|}
+\hline
+\textbf{ID} & \textbf{Evento de risco} \\
+\hline
+\rr{03} & Atacante usa as credenciais de um técnico para entrar no painel interno \\
+\hline
+\rr{06} & Cliente cancela pedidos de outros clientes ou altera o status deles \\
+\hline
+\rr{14} & Usuário baixa o STL de outros clientes trocando o identificador na URL \\
+\hline
+\rr{17} & Desenhos técnicos com segredos industriais são acessados sem autorização \\
+\hline
+\rr{20} & Modelos de alta densidade enviados ao mesmo tempo sobrecarregam o processamento \\
+\hline
+\rr{22} & Cliente aprova a revisão técnica da própria peça ou acessa funções administrativas \\
+\hline
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Distribuição dos 26 riscos pela probabilidade e pelo impacto. Fonte: Do Autor}
+\label{tab:matriz}
+\begin{tabularx}{\textwidth}{|l|L|L|L|L|}
+\hline
+\textbf{Probabilidade} & \textbf{Baixo (1)} & \textbf{Moderado (2)} & \textbf{Alto (3)} & \textbf{Muito alto (4)} \\
+\hline
+Média-alta (3) & nenhum & \rr{08}, \rr{11}, \rr{18} & \rr{01}, \rr{02}, \rr{07}, \rr{16}, \rr{19} & \rr{03}, \rr{06}, \rr{14}, \rr{17}, \rr{20}, \rr{22} \\
+\hline
+Média-baixa (2) & \rr{13} & \rr{04}, \rr{10} & \rr{05}, \rr{09}, \rr{12}, \rr{15}, \rr{23}, \rr{25}, \rr{26} & \rr{21}, \rr{24} \\
+\hline
+\end{tabularx}
+\end{table}
+
+Cada uma dessas causas exige escolhas que precisam ser feitas antes do código. No caso da permissão por objeto, os números de pedido são sequenciais e o servidor não confere o dono do recurso, o que permite a um \textit{script} percorrer todos os pedidos e arquivos (\reca{01} e \reca{06}). Por isso, as escolhas envolvem usar identificadores aleatórios (UUID), manter o armazenamento privado com URL pré-assinada e verificar a permissão em um único ponto da API, pois trocar o formato dos identificadores depois exigiria migrar dados e quebraria links já enviados. Já no painel interno, o risco decorre da ausência de MFA e de restrição de rede, além de o servidor não conferir o perfil (\reca{05} e \reca{08}). Por fim, no caso do processamento, a renderização, o fatiamento e a análise DFM participam de todo orçamento, de modo que a sobrecarga impede qualquer cliente de orçar ou comprar, inclusive os alheios ao ataque (\reca{07}).
+
+Entre os demais níveis, os sete riscos altos são de dois tipos. Uns são fáceis de explorar, mas atingem um cliente ou um pedido por vez (\rr{01}, \rr{02}, \rr{07}, \rr{16} e \rr{19}), enquanto outros são graves, porém dependem de capacidade técnica (\rr{21} e \rr{24}). Nesse grupo, o \rr{24}, um XSS armazenado no painel, foi priorizado acima do \rr{02} apesar da pontuação menor, porque o \textit{script} roda em uma sessão interna já autenticada e contorna a VPN e o MFA. Em seguida, os 12 médios dependem de condições específicas ou causam danos recuperáveis, e o \rr{25}, a alteração dos logs de auditoria, vem primeiro entre eles, pois sem logs confiáveis os riscos \rr{10}, \rr{11} e \rr{12} ficam sem solução. Por fim, o único risco baixo é o \rr{13}.
+
+Em relação ao tratamento, foram adotadas quatro estratégias. Na maioria dos casos, o ativo ou a função é necessário à operação, e por isso a opção foi reduzir a probabilidade ou o impacto, o que ocorreu em 23 dos 26 riscos. Entre eles está o \rr{15}, em que o pagamento usa a página ou a tokenização oferecida pelo provedor e o número do cartão não entra no sistema, mas o token, o valor e o status continuam passando por ele e por isso são mascarados nos logs e restritos à API de \textit{checkout}. Os demais seguiram caminhos distintos: um foi evitado (\rr{26}), um foi compartilhado com o \textit{gateway} de pagamento (\rr{10}) e um foi aceito (\rr{13}). No \rr{26}, o técnico deixa de abrir o PDF original, que é convertido em imagem dentro do \textit{worker} isolado. No \rr{10}, o \textit{gateway} guarda os comprovantes e conduz as contestações, e ao sistema cabe vincular a transação ao pedido. Por fim, o \rr{13} foi aceito porque as avaliações não são um ativo importante e o impacto é 1, desde que cada avaliação registre a conta, a data e o IP, que só clientes com pedido entregue possam avaliar e que a decisão seja revista a cada seis meses.
+
+Para classificar esses controles, o NIST CSF 2.0 \cite{nistcsf2} adota seis funções. A \textit{Govern} define políticas e responsabilidades, a \textit{Identify} cobre ativos e riscos, a \textit{Protect} reúne as salvaguardas, a \textit{Detect} identifica eventos suspeitos, a \textit{Respond} contém e comunica incidentes e a \textit{Recover} restaura serviços e dados. Os 22 controles (\rc{01} a \rc{22}), listados na Tabela~\ref{tab:ap-c}, foram mapeados para essas funções, como resume a Tabela~\ref{tab:nist}. A \textit{Protect} aparece em 24 riscos e a \textit{Detect} em 19, enquanto a \textit{Recover} aparece em apenas 4. Essa diferença ocorre porque os riscos mais graves são vazamentos (\rr{14}, \rr{16} e \rr{17}), e um projeto vazado não volta a ser sigiloso, de modo que o tratamento passa a ser conter e comunicar, e não restaurar.
+
+\begin{table}[H]
+\centering
+\caption{Funções do NIST CSF 2.0 nos 26 riscos. Fonte: Do Autor}
+\label{tab:nist}
+\begin{tabularx}{\textwidth}{|l|c|L|}
+\hline
+\textbf{Função} & \textbf{Riscos} & \textbf{Exemplo de controle} \\
+\hline
+\textit{Protect} & 24 & \rc{01}: autorização por objeto em um único ponto da API \\
+\hline
+\textit{Detect} & 19 & \rc{19}: alerta sobre o log quando há enumeração de IDs \\
+\hline
+\textit{Respond} & 12 & \rc{19}: revogar sessões, bloquear contas e comunicar clientes e ANPD \\
+\hline
+\textit{Govern} & 7 & \rc{06}: criação, revisão e remoção das contas internas \\
+\hline
+\textit{Recover} & 4 & \rc{20}: backup diário em outra conta e restauração dos dados \\
+\hline
+\textit{Identify} & 2 & \rc{12}: inventário das bibliotecas de terceiros \\
+\hline
+\end{tabularx}
+\end{table}
+
+Cada função só foi marcada em um risco quando algum controle tem papel real no tratamento dele. Assim, a \textit{Govern} aparece nos 7 riscos que dependem de processo interno, de contrato ou de decisão de aceitação, a \textit{Identify} surge só no \rr{13} e no \rr{21}, e a \textit{Recover} figura apenas onde há o que restaurar: pedidos e laudos alterados (\rr{03} e \rr{06}), servidores comprometidos (\rr{21}) e logs apagados (\rr{25}). Desse modo, o \rr{21} é o único com as seis funções, pois envolve fornecedores, inventário, isolamento, alerta, contenção e reconstrução dos servidores.
+
+Quanto à ordem de adoção, a implementação dos controles segue quatro ondas. A onda 0 cobre a governança, que não exige código (\rc{22} e \rc{06}). Em seguida, a onda 1 reúne as decisões de arquitetura (\rc{01} a \rc{05}, \rc{10} e \rc{11}), pois mudá-las depois exigiria migrar dados para UUID, alterar o contrato da API por causa da fila e refazer a autorização rota a rota. A onda 2 corresponde à primeira versão do sistema, com o log de auditoria (\rc{18}), a codificação de saída (\rc{09}), o recálculo e a conciliação de pagamentos (\rc{13} e \rc{14}) e a proteção de contas e dados (\rc{07}, \rc{08}, \rc{16} e \rc{17}). Por fim, a onda 3 antecede a produção e traz os alertas (\rc{19}), o \textit{backup} (\rc{20}), a análise de dependências (\rc{12}), a assinatura da transportadora (\rc{15}) e a regra de atendimento (\rc{21}).
+
+Em síntese, a estimativa do risco residual indica que nenhum risco continuaria alto ou crítico, pois 10 ficariam médios e 16 baixos. A redução vem sobretudo da probabilidade, já que o impacto só cai quando o controle limita o alcance do dano, como o isolamento dos \textit{workers}, que leva o impacto do \rr{21} de 4 para 2, e a fila, que faz o sistema ficar mais lento em vez de parar (\rr{20}). Nos vazamentos de projetos (\rr{14} e \rr{17}), em contrapartida, o impacto continua 4, e por isso esses itens não ficam abaixo de médio. Como a escala de 1 a 4 é grosseira, os valores residuais indicam apenas uma ordem de grandeza, e não uma medida exata.
+
+\newpage
+\section{Arquitetura segura}
+\label{sec:arquitetura}
+
+Dos riscos críticos, a arquitetura parte de um de cada causa: o \rr{14}, o \rr{22} e o \rr{20}. Cada um deu origem a um requisito de segurança verificável (RS01 a RS03), com critério de teste e controles da primeira onda da implementação (\rc{01} a \rc{05}, \rc{10} e \rc{11}). A Tabela~\ref{tab:requisitos} mostra esses requisitos e a fraqueza catalogada na CWE \cite{cwe} para cada um. Além disso, as mesmas fraquezas aparecem no OWASP Top 10:2025 \cite{owasptop10}, no OWASP API Security Top 10 2023 \cite{owaspapi} e no ASVS 5.0.0 \cite{owaspasvs}. O \rr{14} e o \rr{22} se enquadram na categoria A01 (quebra de controle de acesso) e nas categorias API1 e API5, enquanto o \rr{20} corresponde à API4 (consumo irrestrito de recursos), que cita o tempo de execução por tarefa.
+
+No detalhe, o RS01 exige que a identidade venha só do token de sessão validado, com qualquer identificador de usuário enviado na requisição ignorado. Além disso, a API confere o dono do arquivo antes de gerar a URL pré-assinada, que vale 5 minutos, e o armazenamento não tem objeto público. Como critério de verificação, o cliente que pede o arquivo de outro recebe 403, e a tentativa fica no log. Já o RS02 determina que as rotas de aprovação técnica, edição de laudo e administração existam só na API do painel, acessível pela VPN ou por uma lista de IPs, e que o servidor verifique o perfil e a atribuição do pedido em toda requisição, negando o que não estiver explicitamente permitido. Para comprovar essa regra, um teste automatizado percorre todas as rotas e falha se alguma não declarar os perfis permitidos. Por sua vez, o RS03 determina que a API reconheça o formato real do STL pela estrutura do arquivo, e não pela extensão: no STL binário, o tamanho precisa ser \(84 + 50n\) bytes, sendo \(n\) o número de triângulos do cabeçalho. Também se aplicam o tamanho máximo de 100 MB e o limite de 2 milhões de triângulos, e cada conta pode ter no máximo 3 tarefas simultâneas, cada uma com tempo e memória máximos. Por fim, se a fila lotar ou os \textit{workers} ficarem indisponíveis, o orçamento fica ``em processamento'' e nunca é liberado sem a análise DFM.
+
+\begin{table}[H]
+\centering
+\caption{Requisitos de segurança e vulnerabilidades relacionadas. Fonte: Do Autor}
+\label{tab:requisitos}
+\begin{tabularx}{\textwidth}{|l|l|L|l|}
+\hline
+\textbf{ID} & \textbf{Risco} & \textbf{Requisito (resumo)} & \textbf{CWE} \\
+\hline
+RS01 & \rr{14} & A identidade vem só do token, e a API confere o dono do arquivo
+antes de gerar uma URL pré-assinada de 5 minutos & CWE-639 \\
+\hline
+RS02 & \rr{22} & As rotas administrativas existem só na API do painel, e o
+servidor confere o perfil em toda requisição & CWE-602 \\
+\hline
+RS03 & \rr{20} & Formato, tamanho e número de triângulos do STL são conferidos
+antes de gravar o arquivo e de criar a tarefa & CWE-770 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Além dos requisitos, a arquitetura trata todo dado que cruza uma fronteira de confiança como não confiável e o valida no ponto de entrada. Ao todo, são cinco fronteiras (FC1 a FC5), que vão do navegador do cliente à chegada de mensagens de serviços externos, como mostra a Tabela~\ref{tab:fronteiras}. A FC3, entre a API e os \textit{workers}, ilustra o raciocínio, pois nela bibliotecas de terceiros passam a ler arquivos enviados por qualquer cliente. Por isso, o formato, o tamanho e o número de triângulos são conferidos antes de enfileirar, e os \textit{workers} rodam sem rede e sem privilégios de administrador, com credencial restrita.
+
+\begin{table}[H]
+\centering
+\caption{Fronteiras de confiança e controles na passagem. Fonte: Do Autor}
+\label{tab:fronteiras}
+\begin{tabularx}{\textwidth}{|L|L|L|}
+\hline
+\textbf{Fronteira} & \textbf{O que muda ao cruzar} & \textbf{Controles} \\
+\hline
+FC1: navegador para a API do cliente & O dado sai de um dispositivo que o usuário controla por completo & Identidade só do token, dono do objeto (\rc{01}), preço recalculado (\rc{13}) e limites de envio (\rc{10}) \\
+\hline
+FC2: painel interno para a API do painel & Entram ações privilegiadas, como aprovações, laudos e preços & VPN e SSO com MFA (\rc{05}), perfil por rota (\rc{04}), codificação de saída e CSP (\rc{09}) \\
+\hline
+FC3: API para fila e \textit{workers} & Bibliotecas de terceiros passam a ler arquivos de qualquer cliente & Formato, tamanho e triângulos antes de enfileirar (\rc{10}), \textit{workers} sem rede e sem \textit{root} (\rc{11}) \\
+\hline
+FC4: API para banco e armazenamento & A aplicação passa a tocar nos dados de todos os clientes & Conta de banco com menor privilégio, UUID (\rc{02}), URL pré-assinada (\rc{03}) e criptografia em repouso (\rc{16}) \\
+\hline
+FC5: serviços externos para a API & Mensagens de terceiros mudam o estado do pedido & Assinatura da notificação do \textit{gateway} (\rc{14}), HMAC da transportadora (\rc{15}) e tokenização do cartão (\rc{17}) \\
+\hline
+\end{tabularx}
+\end{table}
+
+Em complemento, a Figura~\ref{fig:arquitetura} mostra os blocos da plataforma, com o controle associado a cada componente. O sistema se divide em acesso, identidade, aplicação, processamento isolado, dados, segurança e operação e serviços externos. Dentro do bloco de aplicação, a API é um monólito modular, com módulos de pedidos e orçamento, arquivos, pagamentos, logística e revisão técnica, todos atrás da mesma autorização central. Apenas os \textit{workers} rodam fora dela, porque processam arquivos não confiáveis e exigem isolamento próprio.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.75\textwidth]{blocos-de-construcao.png}
+\caption{Blocos de construção da arquitetura e seus controles. Fonte: Do Autor.
+\href{https://gist.githubusercontent.com/gventino/96df775d352f33a88da5113a82f98e2b/raw/a656602a812bab0a7f419db12068f15a08a6feca/blocos-de-construcao.png}{Abrir em tamanho original}}
+\label{fig:arquitetura}
+\end{figure}
+
+Os requisitos levaram a três decisões de arquitetura. A D01 trata da permissão por objeto (\rr{06}, \rr{14}, \rr{16} e \rr{17}). Nela, o cliente envia só a intenção, isto é, o que quer fazer e sobre qual item, e a identidade vem do token validado no servidor. Em seguida, toda rota passa pelo módulo de autorização central, que carrega o objeto, confere se ele pertence ao usuário (ou se o pedido está atribuído ao técnico) e nega o que não estiver explicitamente permitido. Depois dessa conferência, os arquivos só são entregues por URL pré-assinada de 5 minutos. Essa abordagem se justifica porque esconder dados na interface não impede o cliente de pedir o item de outro e, se cada rota fizesse a própria verificação, bastaria uma esquecida para o problema continuar. O UUID não substitui a verificação do dono, mas impede a enumeração em massa por \textit{script}. Como resultado, o acesso a um objeto alheio recebe 403 e fica no log, e as tentativas repetidas disparam o alerta de enumeração (\rc{19}).
+
+Já a D02 trata do painel interno (\rr{03}, \rr{22} e \rr{24}). Ele tem endereço próprio e rotas próprias na API, de modo que as funções de aprovação, laudo e administração não existem entre as disponíveis aos clientes. O acesso passa por quatro camadas: VPN ou lista de IPs, SSO com MFA, perfil e atribuição conferidos em cada rota, e log de auditoria com alerta de acesso fora do padrão. Dessa forma, uma senha de técnico vazada esbarra no MFA, quem a ultrapassa ainda precisa estar na rede interna, o perfil limita o que pode ser feito e o registro guarda cada ação. O ASVS \cite{owaspasvs} também recomenda essas várias camadas para interfaces administrativas, sem depender só da localização na rede. Além disso, a decisão separa funções, pois quem cuida da infraestrutura não tem autoridade sobre laudos e aprovações, e cada aprovação é feita por uma pessoa identificada, com conta pessoal (\rc{06}).
+
+Entre as funções do painel, seis operações são críticas e exigem novo MFA no momento da ação, justificativa e alerta. Alterar preços, descontos ou materiais cria uma nova versão da tabela, que só vale depois que um segundo administrador a aprova. Já aprovar um projeto sem laudo DFM ou não atribuído ao técnico, assim como mudar a ordem da fila ou o prazo de um pedido, compete só ao líder de produção. Criar conta interna ou mudar perfil depende do aval da segurança, e baixar STL ou PDF de cliente cabe só ao técnico atribuído ao pedido, com cada \textit{download} registrado. Por fim, a exportação em massa de pedidos ou clientes tem limite de linhas e gera um arquivo criptografado com validade de 24 horas.
+
+Por sua vez, a D03 trata da disponibilidade e do isolamento do processamento (\rr{19}, \rr{20}, \rr{21} e \rr{26}). A API só aceita o envio depois de conferir formato, tamanho e número de triângulos, e o arquivo vira então uma tarefa em uma fila com cota por conta. As tarefas rodam em \textit{workers} descartáveis, em contêineres sem rede e sem \textit{root}, com tempo e memória máximos e com uma credencial que só lê o arquivo da própria tarefa. Os PDFs do \rf{22} são convertidos em imagem nesse mesmo ambiente. Em paralelo, o orçamento passa a ter o estado ``em processamento'': se a fila lotar ou os \textit{workers} caírem, o pedido espera nessa condição e nada é aprovado sem o resultado do DFM. Essa falha segura é necessária porque liberar o orçamento sem a análise levaria à produção de peças inviáveis, e mostrar o erro técnico ao cliente exporia detalhes internos \cite{owasptop10}. Ademais, um STL malicioso que consiga executar código fica preso em um ambiente isolado, que enxerga um único arquivo e é destruído ao fim do trabalho, o que reduz o impacto do \rr{21} de 4 para 2. Em contrapartida, a D03 altera o contrato da API, e a interface passa a exibir o novo estado.
+
+Em resumo, em conjunto com os controles da Seção~\ref{sec:riscos}, as três decisões cobrem as seis categorias do STRIDE, de \textit{spoofing} a \textit{elevation of privilege}, como mostra a Tabela~\ref{tab:stride-cob}.
+
+\begin{table}[H]
+\centering
+\caption{Cobertura das categorias do STRIDE pelas decisões e controles. Fonte: Do Autor}
+\label{tab:stride-cob}
+\begin{tabularx}{\textwidth}{|l|l|L|}
+\hline
+\textbf{Categoria} & \textbf{Ameaças} & \textbf{Decisões e controles} \\
+\hline
+\textit{Spoofing} & \reft{01} a \reft{04} & SSO com MFA para a equipe (D02, \rc{05}), limite de tentativas e regras de sessão (\rc{07}, \rc{08}), HMAC das transportadoras (\rc{15}) e confirmação pelo canal cadastrado (\rc{21}) \\
+\hline
+\textit{Tampering} & \reft{05} a \reft{09} & Servidor decide e recalcula (D01, \rc{13}), \textit{hash} do STL (\rc{16}) e perfil por rota para status e laudo (D02, \rc{04}) \\
+\hline
+\textit{Repudiation} & \reft{10} a \reft{13} & Log de auditoria só de inclusões (\rc{18}), contas pessoais (\rc{06}) e conciliação com o \textit{gateway} (\rc{14}) \\
+\hline
+\textit{Information Disclosure} & \reft{14} a \reft{17} & Autorização por objeto e URL pré-assinada (D01, \rc{01} a \rc{03}) e dados mascarados nos logs (\rc{17}) \\
+\hline
+\textit{Denial of Service} & \reft{18} a \reft{20} & Fila, cota, \textit{autoscaler} com teto e falha segura (D03, \rc{10}) e limite de tentativas no login (\rc{07}) \\
+\hline
+\textit{Elevation of Privilege} & \reft{21} e \reft{22} & \textit{Workers} isolados (D03, \rc{11}) e painel separado, com negação por padrão (D02, \rc{04}, \rc{05}) \\
+\hline
+\end{tabularx}
+\end{table}
+
+Além dessas decisões, a escala horizontal também afeta a segurança. A plataforma cresce adicionando cópias dos componentes, o que funciona porque nenhuma instância guarda estado próprio: os arquivos ficam no armazenamento de objetos, a URL pré-assinada tira da API o tráfego pesado dos STL e a identidade vem do token, de modo que qualquer réplica atende qualquer requisição. O crescimento se concentra no processamento, em que o \textit{autoscaler} sobe mais \textit{workers} conforme o tamanho da fila. Alguns controles, porém, só funcionam com estado compartilhado. Os contadores de tentativas de login (\rc{07}) e a cota por conta (\rc{10}) precisam valer para todas as cópias, pois um atacante distribuiria as tentativas entre elas. O mesmo vale para a revogação de tokens (\rc{08}), consultada por todas as réplicas. Além desses casos, o \textit{autoscaler} tem um teto de custo, que evita o \textit{denial of wallet}, isto é, o ataque de carga que, em vez de derrubar o sistema, gera uma conta de nuvem muito alta. Por fim, como as instâncias são criadas e destruídas o tempo todo, os logs seguem para o log central (\rc{18}) e para o monitoramento (\rc{19}), e todas nascem da mesma imagem endurecida, analisada a cada \textit{build} (\rc{12}), para que nenhuma tenha configuração diferente.
+
+Completam a arquitetura alguns cuidados que valem para todos os componentes. Primeiro, as chaves do \textit{gateway}, das transportadoras e de assinatura dos tokens ficam em um cofre de segredos, fora do código e dos logs, e são trocadas a cada 90 dias. Em seguida, desenvolvimento, homologação e produção têm contas e credenciais próprias, e a homologação usa só clientes e modelos fictícios, pois o próprio projeto enviado é o segredo industrial. Quanto aos dados, todos os fluxos usam TLS, e o banco, o armazenamento e os \textit{backups} são criptografados em repouso (\rc{16} e \rc{20}). Além disso, os STL e PDF são apagados 90 dias depois da entrega, e o cliente pode pedir a exclusão antes, em atendimento à LGPD. Pagamento, criação de pedido e aprovação levam uma chave de idempotência, de modo que uma repetição devolve o resultado da primeira. Da mesma forma, a tabela de preços e os parâmetros do DFM têm versões, o que permite reprocessar só os casos afetados por uma versão errada. Por fim, com o \textit{gateway} fora do ar, o pedido fica ``aguardando pagamento'', e uma falha de integração nunca libera nada.
+
+Na sequência, a Seção~\ref{sec:implementacao} mostra a implementação do RS01 e do RS03, com os testes escritos antes do código e com respostas de erro que não expõem a causa interna.
+
+\newpage
+\section{Implementação e testes de segurança}
+\label{sec:implementacao}
+
+Dos três requisitos, dois foram levados ao código como práticas de programação segura: o RS01, que trata da autorização por objeto, e o RS03, que trata da validação do envio de STL. O sistema foi escrito em Go e dividido em dois binários, a API do cliente e a API do painel, de modo que as rotas internas nem existem no programa exposto aos clientes. Em volta deles estão os serviços previstos na arquitetura: o Keycloak como provedor de identidade, o PostgreSQL com consultas geradas pelo \texttt{sqlc}, o Valkey para as sessões e a revogação de tokens, o RabbitMQ para a fila de tarefas, um armazenamento de objetos compatível com S3 e o nginx na borda, todos executados com o Docker Compose.
+
+Cada prática seguiu a mesma ordem: risco e requisito, testes, implementação e resultado. Os testes foram escritos e versionados antes do código que os faz passar, e o histórico do repositório mostra essa sequência, pois os \textit{commits} que definem os testes das duas práticas antecedem os que as implementam. A Tabela~\ref{tab:testes} reúne uma seleção desses testes. Com exceção dos casos válidos (TS01 e TS06), cada um exercita uma entrada maliciosa, inválida ou não autorizada.
+
+\begin{table}[H]
+\centering
+\caption{Testes de segurança definidos antes da implementação. Fonte: Do Autor}
+\label{tab:testes}
+\begin{tabularx}{\textwidth}{|l|L|L|}
+\hline
+\textbf{Teste} & \textbf{Entrada ou ação} & \textbf{Resultado esperado} \\
+\hline
+\multicolumn{3}{|l|}{\textit{Prática 1: autorização por objeto (RS01)}} \\
+\hline
+TS01 & Cliente pede a URL do próprio arquivo & 200, e a URL entrega o arquivo \\
+\hline
+TS02 & Cliente pede o arquivo de outro cliente & 403, igual à resposta de um
+arquivo inexistente, e a tentativa fica no log \\
+\hline
+TS04 & URL usada depois de 5 minutos & 403 \\
+\hline
+\multicolumn{3}{|l|}{\textit{Prática 2: validação do envio de STL (RS03)}} \\
+\hline
+TS06 & STL binário íntegro & 202, e uma tarefa é criada \\
+\hline
+TS07 & Arquivo de 150 MB & 413, e nada é gravado \\
+\hline
+TS08 & Arquivo que não é STL, com extensão \texttt{.stl} & 422, e nada é gravado \\
+\hline
+\end{tabularx}
+\end{table}
+
+
+Antes das práticas, foi fixado o formato das respostas de erro. Todo erro da API segue o padrão do \textit{Problem Details} \cite{rfc9457}, com um código e um título fixos, como \texttt{forbidden} (403), \texttt{file\_too\_large} (413) e \texttt{invalid\_stl} (422). A causa interna vai para o log e nunca para o cliente, o que atende à falha segura da D03 e impede que uma mensagem de erro revele detalhes do banco ou do código.
+
+\subsection{Prática 1: autorização por objeto}
+
+O RS01 foi implementado em três pontos separados, e cada um nega por padrão. Primeiro, a autenticação lê o token do cabeçalho, aceita só a assinatura EdDSA, o que bloqueia o algoritmo \texttt{none} e a confusão de algoritmos, e exige a data de validade. Assim, a identidade só nasce de um token válido, e nenhum \textit{handler} a lê da requisição. Em seguida, a autorização central libera o arquivo apenas ao dono. Por fim, o repositório oferece uma única forma de ler um arquivo, que já recebe o usuário e passa pela autorização:
+
+{\small
+\begin{verbatim}
+func (r *MemoryRepo) FindForUser(_ context.Context, u auth.User,
+    id FileID) (File, error) {
+    r.mu.RLock()
+    f, ok := r.files[id]
+    r.mu.RUnlock()
+    if !ok || authz.CanReadFile(u, f.Owner) != nil {
+        return File{}, ErrNotFound
+    }
+    return f, nil
+}
+\end{verbatim}
+}
+
+O trecho mostra a versão em memória, usada nos testes, e a versão com PostgreSQL aplica a mesma regra, pois filtra pelo dono já na consulta e ainda passa pela autorização central. Como não existe busca só pelo identificador, uma rota nova não tem como esquecer a conferência do dono. Além disso, o arquivo alheio e o inexistente devolvem o mesmo erro, de modo que a resposta não revela quais identificadores existem, e cada negação vira um evento \texttt{authz.denied} no log de auditoria, sem o token. Superada a conferência, o armazenamento entrega o arquivo por uma URL pré-assinada de 5 minutos, e qualquer alteração na assinatura, na validade ou no nome do objeto faz o armazenamento recusar a URL.
+
+Os testes TS01 a TS05 cobrem esses caminhos. O dono recebe a URL, que funciona com 4min59s e expira com 5min01s (TS04). Já o cliente que pede o arquivo de outro recebe 403, mesmo quando acrescenta \texttt{?user\_id=} com o identificador da vítima (TS02), e o token sem assinatura, assinado por outra chave, expirado ou com o usuário trocado recebe 401 (TS03). Por fim, a URL adulterada não entrega conteúdo algum (TS05). Além das duas práticas, o RS02 ganhou um teste de estrutura, que percorre o registro de rotas dos dois binários e falha se alguma rota não declarar os perfis permitidos ou se a API do cliente importar o código do painel.
+
+\subsection{Prática 2: validação do envio de STL}
+
+No RS03, duas definições precisaram ser fixadas antes dos testes. O limite de 100 MB foi lido como 100 MiB (104.857.600 bytes), para que caiba um STL íntegro com 2 milhões de triângulos, que ocupa 100.000.084 bytes. Além disso, só o STL binário é aceito, porque a validação usa a estrutura binária, e o STL em texto é recusado.
+
+A validação acontece inteira antes de qualquer gravação. Um \texttt{Content-Length} acima do limite é recusado sem a leitura do corpo e, sem esse cabeçalho, a leitura é cortada no limite. Depois, a função que interpreta o arquivo confere primeiro a relação \(84 + 50n\) e só então o limite de triângulos. Essa ordem separa os dois erros de conteúdo: um PDF ou um STL em texto tem um número qualquer na posição dos triângulos e, por isso, é barrado pelo tamanho (\texttt{invalid\_stl}), enquanto só um STL íntegro chega à regra dos triângulos (\texttt{too\_many\_triangles}). Por fim, a fila só aceita um valor do tipo \texttt{stl.Validated}, que apenas essa função cria. Desse modo, um arquivo que não passou pela validação nem compila como tarefa, e o compilador passa a garantir uma regra que antes dependeria da atenção de quem escreve cada rota.
+
+Os testes TS06 a TS09 confirmam esse comportamento. O STL íntegro vira uma tarefa com o dono, o \textit{hash} SHA-256 e o número de triângulos, e a resposta é 202 com o estado ``em processamento''. Já o arquivo de 150 MB recebe 413, com ou sem \texttt{Content-Length}, enquanto o PDF, o STL em texto, o truncado e o com bytes sobrando recebem 422, assim como o STL íntegro com 2.000.001 triângulos (TS09). Em todos os casos recusados, nada vai para o armazenamento, para o banco nem para a fila.
+
+Apesar de todos os testes passarem, a Seção~\ref{sec:verificacao} mostra que essa implementação ainda tinha uma falha. O arquivo era conferido antes de ser gravado, mas só depois de lido inteiro para a memória, e os testes verificavam o resultado de cada envio, e não o custo de muitos envios ao mesmo tempo.
+
+\newpage
+\section{Verificação de vulnerabilidades}
+\label{sec:verificacao}
+
+A verificação usou o OWASP ZAP 2.16.1 \cite{zap} contra o próprio sistema, no ambiente local do Docker Compose, com o ZAP acessando o nginx como um cliente externo. A varredura foi repetida em quatro rodadas, à medida que o sistema crescia, e complementada por testes manuais extensivos pela interface, com a confirmação de cada falha no código, e pelas ferramentas \texttt{gosec}, \texttt{govulncheck}, \texttt{gitleaks} e Trivy. A Tabela~\ref{tab:achados} resume os cinco achados analisados, dos quais dois vieram dos alertas automáticos, dois dos testes manuais e um da rodada dirigida, em que o ZAP provocou um erro que só os logs do servidor revelaram.
+
+\begin{table}[H]
+\centering
+\caption{Achados da verificação. Fonte: Do Autor}
+\label{tab:achados}
+\begin{tabularx}{\textwidth}{|l|L|l|L|}
+\hline
+\textbf{ID} & \textbf{Achado} & \textbf{Origem} & \textbf{Situação} \\
+\hline
+A01 & Cabeçalho HSTS ausente e versão do servidor exposta & ZAP & Corrigido \\
+\hline
+A02 & SQL Injection em dois campos & ZAP & Falso positivo \\
+\hline
+A03 & Estouro de inteiro no preço, a partir do volume do STL & Testes manuais & Corrigido \\
+\hline
+A04 & Negação de serviço pelo envio de arquivos & Testes manuais & Corrigido \\
+\hline
+A05 & Byte nulo no endereço provoca erro interno & ZAP dirigido e logs & Corrigido \\
+\hline
+\end{tabularx}
+\end{table}
+
+\subsection{O que a varredura automática encontrou}
+
+As três primeiras rodadas foram automáticas. Na API, o ZAP seguiu a especificação OpenAPI e enviou as requisições com o token de um cliente de teste, ao passo que, no aplicativo web, fez uma varredura passiva guiada por um \textit{spider}. Já o painel interno ficou de fora dessas rodadas, pois só escuta na interface local do servidor.
+
+A primeira rodada, feita só com a API, apontou o A01: as respostas não traziam o cabeçalho \texttt{Strict-Transport-Security}, e o cabeçalho \texttt{Server} revelava a versão exata do nginx. Sem o HSTS, o navegador aceita voltar para HTTP em uma rede hostil, e a versão exposta ajuda o atacante a escolher falhas conhecidas (CWE-319 e CWE-497 \cite{cwe}). Por se tratar de configuração, e não de código, a correção ficou no nginx, e os dois alertas desapareceram na rodada seguinte.
+
+Na terceira rodada, com o sistema completo, o ZAP aprovou 113 regras na API e 61 no aplicativo, mas emitiu um alerta de risco alto: SQL Injection no assunto dos chamados e no identificador do evento do \textit{webhook} de pagamento (A02). Para chegar a essa conclusão, ele enviou o mesmo campo com as condições \texttt{AND 1=1} e \texttt{AND 1=2}, recebeu respostas diferentes e deduziu que o SQL tinha sido alterado. Três fatos mostram que o alerta é um falso positivo. Primeiro, toda consulta é gerada pelo \texttt{sqlc} e recebe os valores como parâmetros, nunca por concatenação. Segundo, a reprodução manual das duas condições devolveu o mesmo status e gravou o texto do ataque como texto. Por fim, as respostas comparadas pelo ZAP eram 429, pois a própria varredura estourou o limite de 60 requisições por minuto.
+
+Esse limite também explica um problema maior da rodada. Das 64 respostas de erro registradas, 37 eram 429, o que significa que boa parte dos ataques foi barrada antes de chegar ao código. Assim, a ausência de alertas indicava sobretudo que a varredura não alcançou o que deveria testar. Entre os demais alertas, o de \textit{Content-Type} inesperado foi descartado, pois os erros saem como \texttt{application/problem+json}, conforme declarado na especificação, e o de isolamento contra o Spectre foi aceito como risco, porque o cabeçalho que falta quebraria a renovação de sessão pelo Keycloak.
+
+\subsection{A rodada dirigida}
+
+A quarta rodada corrigiu as limitações das anteriores. Nela, o ZAP rodou como serviço, controlado pela própria API, e recebeu primeiro, pelo \textit{proxy}, requisições reais de cada rota, com identificadores e corpos válidos, para só então atacá-las. Além disso, o token passou a ser renovado a cada 3 minutos, o painel foi incluído com um token de cada perfil interno (administrador, técnico e suporte) e os limites de requisição foram folgados apenas no ambiente local. Como resultado, o ZAP fez 7.490 requisições à API e 30.176 ao painel, das quais só 46 receberam 429, como mostra a Figura~\ref{fig:zap}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.8\textwidth]{zap-rodada-4-dirigida.png}
+\caption{Relatório da rodada dirigida do ZAP. Fonte: Do Autor.
+\href{https://gist.githubusercontent.com/gventino/9df871c4a227a879aa49440f06856fbc/raw/5cdd4d057906edd369959cace40899156e4ea75b/zap-rodada-4-dirigida.png}{Abrir em tamanho original}}
+\label{fig:zap}
+\end{figure}
+
+Essa rodada trouxe duas confirmações. A primeira é que o ZAP repetiu os mesmos ataques de SQL Injection nas mesmas rotas, agora sem receber 429, e não gerou o alerta, o que confirma a análise do A02. A segunda é um achado que o relatório não mostra. O ZAP enviou um caractere nulo nos campos de texto, e o endereço de entrega, cuja validação conferia só o tamanho, repassou o valor ao PostgreSQL, que não aceita esse byte em texto. Com isso, a API respondeu 500 oito vezes na criação de pedidos e o painel, outras oito na troca de endereço proposta pelo suporte, já que as duas rotas usam a mesma validação (A05, CWE-20 e CWE-158 \cite{cwe}). Como o ZAP não emite alerta para uma resposta 500, o achado só apareceu na leitura dos logs da API e do painel depois da varredura. A correção recusa caracteres de controle no endereço, o que cobre também as quebras de linha que seguiriam para a transportadora e para o e-mail, e o teste novo falhava nos seis casos antes dela. A mesma rodada apontou ainda que a CSP das respostas da API não definia \texttt{form-action}, um problema de baixo impacto, corrigido com uma linha no nginx.
+
+\subsection{O que só os testes manuais encontraram}
+
+As duas falhas mais graves apareceram nos testes manuais, em que o sistema foi exercitado extensivamente pela interface, tanto no aplicativo do cliente quanto no painel interno, com entradas fora do uso comum. Cada comportamento estranho foi então rastreado no código, que confirmou a causa e orientou a correção. A primeira, o A03, é um estouro de inteiro no preço (CWE-190 \cite{cwe}), ligado ao risco \rr{07}. Ao enviar pela interface um STL bem formado, mas com um vértice a $2{,}36 \times 10^{21}$ mm de distância, o pedido não chegou a ser gravado, e a API respondeu 500 três vezes. O código mostrou o motivo. O preço de uma peça depende do volume do STL, calculado pelo \textit{worker}, e esse volume, de $2{,}14 \times 10^{23}$ mm$^3$, era convertido para um inteiro de 64 bits sem checagem. Com isso, o preço unitário virava o menor inteiro possível e, multiplicado por uma quantidade par, dava a volta e zerava, de modo que o total ficava só com a taxa de preparação, de R\$~10,00. O pedido só não foi gravado porque a transportadora simulada também estourou, devolveu um frete negativo, e uma restrição do banco recusou a gravação. Em outras palavras, a falha atravessou a aplicação e foi contida por acaso, três camadas adiante, e uma transportadora que cobrasse um valor fixo teria deixado o pedido passar com a peça de graça. A correção recusa o volume no próprio cálculo, quando o preço unitário passaria de um bilhão de reais, e o \textit{worker} passou a recusar coordenadas infinitas ou inválidas e volumes maiores que a caixa envolvente da peça.
+
+A segunda, o A04, é uma negação de serviço no envio de arquivos (CWE-770 e CWE-400 \cite{cwe}), que contraria o próprio RS03. A suspeita surgiu nos testes de envio de arquivos, e o código a confirmou: como antecipado na Seção~\ref{sec:implementacao}, ele conferia o arquivo antes de gravá-lo, mas só depois de ler para a memória o corpo inteiro, de até 100 MiB. Além disso, o limite de requisições por usuário não restringia os envios simultâneos, e de quatro a seis envios paralelos de 100 MB bastariam para estourar os 512 MB do contêiner e derrubar a API para todos os clientes. A correção lê primeiro os 84 bytes do cabeçalho, que declaram o número de triângulos e, com ele, o tamanho exato do arquivo. Assim, um \texttt{Content-Length} diferente desse tamanho é recusado sem a leitura do corpo, a memória reservada passa a ser a do tamanho declarado e todos os envios juntos dividem um orçamento de 256 MiB, com resposta 503 quando ele se esgota. Como limitação, o teste automatizado prova que o corpo era lido inteiro e que não havia limite, mas o contêiner não chegou a ser derrubado de fato com o código original.
+
+Além desses dois, os testes manuais, seguidos da conferência no código, revelaram falhas que nenhuma varredura alcançaria, porque não aparecem em uma resposta HTTP isolada. Entre elas estão um \textit{logout} que deixava a sessão válida depois de uma falha do Valkey, uma condição de corrida em que um token renovado durante a revogação do usuário continuava aceito e um técnico que conseguia abrir o projeto de um pedido já encerrado, que para o ZAP seria apenas uma resposta 200 normal. Já o Trivy encontrou 10 vulnerabilidades altas ou críticas nos pacotes da imagem do nginx, algo que o ZAP não vê por olhar só o tráfego. Todos esses problemas foram corrigidos, e cada correção tem um teste que falha no código anterior e passa com ela, embora a correção do nginx tenha se mostrado incompleta mais tarde, como relata a Seção~\ref{sec:deteccao}. Por outro lado, alguns achados continuam abertos, como a falta de cota de armazenamento por conta, a corrida entre pagar e cancelar um pedido e a peça de volume quase nulo orçada pelo preço mínimo, que hoje depende da revisão técnica obrigatória.
+
+\newpage
+\section{Detecção de intrusões e DevSecOps}
+\label{sec:deteccao}
+
+Os controles das seções anteriores buscam impedir o ataque, mas nenhum deles é perfeito, como mostraram os achados da verificação. A detecção de intrusões parte dessa premissa e procura, no comportamento do sistema em operação, sinais de que alguém está tentando contornar as proteções ou já as contornou. Enquanto a prevenção nega a requisição indevida, a detecção observa o conjunto das negações e avisa quando ele forma um padrão. Uma única resposta 403 é esperada, mas dezenas delas para a mesma conta em poucos minutos indicam um ataque em andamento.
+
+Para isso, o sistema registra os eventos de segurança em dois lugares: em um banco de auditoria separado, no qual as contas das aplicações só têm permissão de inclusão, o que atende ao \rc{18}, e na saída padrão, como uma linha JSON por evento. Cada evento guarda o autor, o alvo, a operação, o horário, a origem, o resultado e o motivo, sem tokens nem dados pessoais. O catálogo reúne 38 eventos, e entre os que alimentam a detecção estão as negações de autorização (\texttt{authz.denied}), os envios recusados (\texttt{upload.rejected}), as esperas por cota de processamento (\texttt{quota.waiting}), os acessos ao painel (\texttt{panel.access}), as operações críticas do painel (\texttt{panel.critical}), as revogações de token e as notificações de \textit{webhook} com assinatura inválida.
+
+Para correlacionar esses eventos, a proposta adota o Wazuh \cite{wazuh}, um SIEM de código aberto. Um agente instalado no servidor da plataforma lê os eventos da aplicação, o log de acesso do nginx e os eventos de login do Keycloak e os envia a um servidor do Wazuh fora da rede da plataforma, de modo que um invasor que tome a aplicação não consegue apagar os alertas já enviados. Como os eventos já são JSON, o decodificador nativo do Wazuh transforma cada campo em um campo das regras, e a única mudança no sistema é gravar a mesma linha também em um arquivo que o agente lê. Sobre esses campos, as regras próprias usam a correlação por frequência do Wazuh: a regra de enumeração, por exemplo, só dispara quando a regra que reconhece uma negação casa dez vezes em 300 segundos com o mesmo valor no campo \texttt{actor}, o que evita que dez clientes diferentes errando um link cada um gerem o alerta. A Tabela~\ref{tab:regras} apresenta as três regras principais, que materializam o \rc{19}. Além delas, os módulos nativos do Wazuh cobrem outros riscos sem regra nova, como os erros 4xx em série no log do nginx, a alteração da configuração e dos segredos, pelo monitoramento de integridade de arquivos, e os pacotes com vulnerabilidades conhecidas.
+
+\begin{table}[H]
+\centering
+\caption{Regras de detecção no Wazuh sobre o log de auditoria (seleção). Fonte: Do Autor}
+\label{tab:regras}
+\begin{tabularx}{\textwidth}{|L|L|L|L|}
+\hline
+\textbf{Risco observado} & \textbf{Fonte de dados} & \textbf{Condição de alerta} & \textbf{Resposta inicial} \\
+\hline
+Enumeração de identificadores (\reca{01}, \rr{14}) & Eventos \texttt{authz.denied} & Mais de 9 negações para a mesma conta em 5 minutos & Revogar a conta pelo painel e conferir no log quais objetos foram pedidos \\
+\hline
+Sobrecarga do processamento (\reca{07}, \rr{19}, \rr{20}) & Eventos \texttt{upload.\allowbreak rejected} e \texttt{quota.\allowbreak waiting} &Mais de 9 envios recusados ou esperas de cota da mesma conta em 10 minutos & Verificar a fila e os \textit{workers} e revogar a conta se os arquivos não fizerem sentido para um cliente real \\
+\hline
+Credenciais de técnico em mãos erradas (\reca{08}, \rr{03}) & Eventos \texttt{panel.access} & Qualquer acesso ao painel entre 20h e 7h & Confirmar o acesso com o titular e, se ele não o reconhecer, revogar a conta e revisar as ações registradas \\
+\hline
+\end{tabularx}
+\end{table}
+
+As outras duas regras seguem a mesma lógica. Uma dispara quando a mesma conta faz mais de quatro operações críticas no painel em 10 minutos, como \textit{downloads} de STL, aprovações de tabela de preços e trocas de endereço, e a outra, quando chegam mais de quatro notificações com assinatura inválida do \textit{gateway} ou da transportadora no mesmo intervalo, sinal de que alguém tenta forjar esses serviços (\rc{14} e \rc{15}). Todo alerta de nível 10 ou mais segue por e-mail e para um canal de mensagens, pela integração nativa do Wazuh.
+
+Depois de um alerta, a resposta segue o plano do \rc{19}, em cinco passos. Na triagem, a equipe verifica no dashboard do Wazuh se o padrão tem explicação legítima. Não havendo, um administrador revoga o usuário pelo painel interno, o que corta na hora todos os tokens da conta em todas as réplicas da API e depois desativa a conta e encerra as sessões no Keycloak. Por ser uma operação crítica, a revogação exige justificativa e também fica no log. Em seguida, a equipe investiga pelo log de auditoria o que a conta acessou e desde quando e, se houver exposição de projetos ou de dados pessoais, comunica os clientes afetados e a ANPD. Por fim, o incidente leva à revisão do registro de riscos (\rc{22}) e, se for o caso, ao ajuste do limite da regra. A resposta automática do Wazuh (\textit{active response}) fica restrita ao caso em que o falso positivo custa pouco: o IP que envia várias notificações com assinatura inválida é bloqueado por 10 minutos, pois os parceiros legítimos assinam as mensagens. Nas demais regras, a contenção é humana, já que revogar automaticamente um cliente com uma integração mal escrita cortaria um pedido pago no meio. Como limitação, as regras olham uma conta por vez, e um atacante com muitas contas, cada uma abaixo do limite, não as dispara.
+
+O Wazuh não chegou a ser instalado, pois o ambiente local já permitia demonstrar o princípio com uma versão mais simples das mesmas regras. Nela, o Grafana lê o banco de auditoria e avalia a cada 10 segundos as cinco regras de segurança, com os mesmos limites, além de três regras operacionais sobre as métricas do Prometheus, e os testes de ponta a ponta confirmam que as regras de enumeração e de abuso de envio disparam para a conta certa. Ao contrário do Wazuh, porém, o Grafana fica dentro da rede da plataforma, não notifica ninguém fora dele e não tem resposta automática.
+
+Por fim, o pipeline DevSecOps proposto encadeia as atividades das etapas anteriores, de modo que cada mudança passe pelos mesmos controles antes de chegar à produção, como mostra a Tabela~\ref{tab:pipeline}. Boa parte desses passos já existe como receitas do repositório. Um único comando (\texttt{just ci}) executa o \texttt{go vet}, o \texttt{gosec}, o \texttt{govulncheck}, o \texttt{gitleaks} sobre todo o histórico, a conferência de que o código gerado pelo \texttt{sqlc} está atualizado, as verificações do \textit{front-end} e os testes, e outro acrescenta a análise das imagens com o Trivy e os testes de ponta a ponta. Um \textit{hook} de \texttt{pre-push} chama a primeira receita antes de cada envio ao repositório e, quando só mudam documentos, executa apenas a busca por segredos. A varredura do ZAP tem receita própria, e as imagens de terceiros são fixadas por \textit{digest}. Na primeira execução, essa receita já barrou o repositório, pois o \texttt{govulncheck} apontou uma vulnerabilidade do \texttt{net/http} no Go 1.27.3, corrigida no 1.27.4. Não há, porém, servidor de integração contínua, pois o \textit{hook} pode ser contornado e o ZAP continua manual.
+
+\begin{table}[H]
+\centering
+\caption{Pipeline DevSecOps proposto. Fonte: Do Autor}
+\label{tab:pipeline}
+\begin{tabularx}{\textwidth}{|l|L|L|L|}
+\hline
+\textbf{Momento} & \textbf{Atividade de segurança} & \textbf{Evidência produzida} & \textbf{Condição para continuar} \\
+\hline
+Planejamento & STRIDE, casos de abuso e análise de riscos & Ameaças, riscos e controles & Riscos críticos com tratamento definido \\
+\hline
+Requisitos e arquitetura & Requisitos verificáveis e decisões de arquitetura & RS01 a RS03 e D01 a D03 & Todo requisito com critério de teste \\
+\hline
+Implementação & Testes escritos antes do código & Testes versionados antes da implementação & Revisão de código aprovada \\
+\hline
+Testes automatizados & Testes de segurança e de rotas & Resultado do \texttt{go test} & Todos os testes aprovados \\
+\hline
+Análise estática & \texttt{gosec}, \texttt{govulncheck}, \texttt{gitleaks} e Trivy & Relatórios das ferramentas & Nenhum segredo e nenhuma falha alta ou crítica sem análise \\
+\hline
+Teste dinâmico & ZAP dirigido, com token e limites folgados & Relatório de alertas e logs do servidor & Alertas altos analisados e nenhum erro 500 sem explicação \\
+\hline
+Implantação & Imagens fixadas por \textit{digest} e segredos fora do código & Versão de cada imagem registrada & Ambiente igual ao verificado \\
+\hline
+Operação & Log de auditoria e regras de detecção no Wazuh & Alertas e registros de incidentes & Incidentes tratados e registro de riscos revisado \\
+\hline
+\end{tabularx}
+\end{table}
+
+Entre as condições da tabela, seis barram a mudança. As quatro primeiras são esperadas. A primeira é um teste de segurança reprovado, inclusive o que exige que toda rota declare os perfis permitidos, e a segunda é um segredo encontrado em qualquer ponto do histórico. Já a terceira é uma dependência ou um pacote da imagem com vulnerabilidade alta ou crítica sem análise, e a quarta, um alerta alto do ZAP ainda não classificado como falha real ou falso positivo. As outras duas vieram da verificação. Como o teste dinâmico só tem valor se alcançar o código, uma rodada com muitas respostas 429 ou 401 invalida a varredura, em vez de aprová-la. Da mesma forma, como o ZAP não emite alerta para uma resposta 500, os logs do servidor são conferidos depois de cada rodada, e um erro interno sem explicação também barra a mudança. A análise das imagens mostrou o que a verificação não tinha alcançado. Na verificação, a atualização dos pacotes do nginx havia resolvido 10 vulnerabilidades, mas a primeira execução da análise sem cache reprovou a imagem com outras 6, pois a imagem base fixa a versão do pacote e a atualização não a alcançava. A correção passou a remover os módulos não usados e a atualizar o pacote explicitamente, o que levou o nginx à versão 1.30.8 e zerou os achados. Já o Keycloak reprovou com 19 vulnerabilidades altas ou críticas. A atualização da versão 26.8.0 para a 26.8.2-3 resolve 13 delas e deixa 6 sem correção publicada, mas fez o painel receber resposta 401 da API de administração, e por isso a versão não foi trocada. Hoje, portanto, as imagens da aplicação estão limpas e o Keycloak segue com 19 achados em aberto, que o pipeline barraria.
+
+\newpage
+\section{Lições aprendidas}
+\label{sec:licoes}
+
+Ao longo do trabalho, algumas lições se repetiram em mais de uma etapa.
+
+\begin{itemize}
+  \item \textbf{A ferramenta e os testes manuais se completam.} O ZAP é rápido
+        e repetível, mas não entende regra de negócio, formato de arquivo,
+        concorrência nem consumo de recursos.
+  \item \textbf{Um alerta de risco alto não é uma falha confirmada.} Aceitar o
+        alerta de SQL Injection sem análise levaria a corrigir um código que
+        já estava certo.
+  \item \textbf{A varredura só vale se alcançar o código.} O limite de
+        requisições, que protege o sistema em produção, escondeu da
+        verificação boa parte das rotas.
+  \item \textbf{O relatório da ferramenta não basta.} O byte nulo no endereço
+        não gerou alerta algum e só apareceu nos logs do servidor, o que
+        reforça que registrar bem os eventos serve tanto à verificação quanto
+        à detecção.
+  \item \textbf{Defesa em profundidade funciona, mas não deve ser a única
+        defesa.} Uma restrição do banco de dados conteve uma falha que a
+        aplicação deixou passar, mas por acaso.
+  \item \textbf{Testes antes do código dão evidência.} Com o teste versionado
+        antes da correção, o histórico mostra que a falha existia e que foi
+        corrigida.
+  \item \textbf{Testes passando não provam que o requisito foi atendido.} Os
+        testes do RS03 conferiam cada envio isolado e passaram, enquanto a
+        negação de serviço dependia de muitos envios ao mesmo tempo.
+  \item \textbf{Decisões de arquitetura tomadas cedo saem baratas.} Como a
+        leitura de arquivos tinha um único caminho e a fila só aceitava
+        arquivos validados, as correções da verificação mudaram poucos pontos
+        do código.
+\end{itemize}
+
+\newpage
+\section{Conclusão}
+
+Este artigo percorreu o ciclo de segurança de uma plataforma de impressão 3D sob demanda, da modelagem de ameaças à detecção em operação, em um único sistema. A modelagem com o STRIDE resultou em 22 ameaças e 8 casos de abuso, que deram origem a 26 riscos e 22 controles alinhados ao NIST CSF 2.0. Dos seis riscos críticos, três originaram requisitos verificáveis e decisões de arquitetura, um de cada causa comum (permissão por objeto, privilégios do painel e disponibilidade do processamento), de modo que as decisões D01 a D03 também alcançam os demais críticos (\rr{06} e \rr{17} pela D01 e \rr{03} pela D02), e dois desses requisitos foram implementados em Go com testes escritos antes do código. Em seguida, a verificação combinou quatro rodadas do OWASP ZAP com testes manuais extensivos e, por fim, o log de auditoria passou a alimentar regras de detecção, enquanto as atividades de todas as etapas foram organizadas em um pipeline DevSecOps.
+
+O encadeamento entre as fases foi o principal resultado do trabalho. Como cada item recebeu um rótulo e foi ligado aos itens da fase anterior, foi possível seguir o \reca{01} até o teste TS02 e, depois, até a regra que detecta a enumeração de identificadores. Da mesma forma, a verificação mostrou o valor e o limite dessa preparação. As decisões de arquitetura facilitaram as correções, mas a falha mais grave, o estouro de inteiro no preço, estava em um cálculo que nenhuma ameaça modelada descrevia em detalhe e só apareceu quando os testes manuais usaram um arquivo fora do comum. Já a varredura automática encontrou problemas de configuração, produziu um falso positivo e só alcançou o código quando foi dirigida rota a rota.
+
+Algumas limitações permanecem. A negação de serviço foi demonstrada por teste, e não por um ataque real, e achados como a falta de cota de armazenamento por conta e a corrida entre pagar e cancelar um pedido continuam abertos. Além disso, o Keycloak continua com 19 vulnerabilidades altas ou críticas em aberto, o Wazuh foi proposto, mas não instalado, e as regras rodam hoje só no Grafana local, sem notificação, enquanto o pipeline roda só localmente, imposto por um \textit{hook} que pode ser contornado, e o ZAP continua manual. Como trabalhos futuros, ficam a correção dos achados pendentes, a atualização do Keycloak depois de entender por que a nova versão recusa o token do painel na API de administração, a implantação do Wazuh com as regras propostas e a execução do pipeline fora da máquina local, com o ZAP e a análise das imagens incluídos.
+
+\newpage
+
+% O sbc.bst vem do template do Overleaf. Sem ele, usa o estilo padrão.
+\IfFileExists{sbc.bst}{\bibliographystyle{sbc}}{\bibliographystyle{plain}}
+\bibliography{sbc-template}
+
+\newpage
+\appendix
+\setcounter{table}{0}
+\renewcommand{\thetable}{A.\arabic{table}}
+\renewcommand{\theHtable}{A.\arabic{table}}
+\section{Tabelas de apoio}
+\label{ap:tabelas}
+
+Este apêndice lista os requisitos funcionais (Tabela~\ref{tab:ap-rf}), as
+ameaças (Tabela~\ref{tab:ap-t}), os casos de abuso (Tabela~\ref{tab:ap-ca}), os
+riscos (Tabela~\ref{tab:ap-r}) e os controles (Tabela~\ref{tab:ap-c}) citados
+no texto.
+
+\small
+\setlength{\LTpre}{6pt}
+\setlength{\LTpost}{6pt}
+
+\begin{longtable}{|P{1.1cm}|P{4.2cm}|P{7.6cm}|}
+\caption{Requisitos funcionais do sistema. Fonte: Do Autor}
+\label{tab:ap-rf}\\
+\hline
+\textbf{ID} & \textbf{Grupo} & \textbf{Requisito} \\
+\hline
+\endfirsthead
+\hline
+\textbf{ID} & \textbf{Grupo} & \textbf{Requisito} \\
+\hline
+\endhead
+\rftarget{01} & Autenticação & Login de usuário \\
+\hline
+\rftarget{02} & Preparação do pedido & \textit{Upload} de STL \\
+\hline
+\rftarget{03} & Preparação do pedido & Visualização prévia 3D \\
+\hline
+\rftarget{04} & Preparação do pedido & Seleção de material e cor \\
+\hline
+\rftarget{05} & Preparação do pedido & Configuração de fatiamento e qualidade \\
+\hline
+\rftarget{06} & Preparação do pedido & Cálculo de orçamento \\
+\hline
+\rftarget{07} & Pagamento e logística & Cálculo de frete \\
+\hline
+\rftarget{08} & Pagamento e logística & Processamento de pagamento \\
+\hline
+\rftarget{09} & Pós-compra & Histórico de pedidos \\
+\hline
+\rftarget{10} & Pós-compra & Solicitação de cancelamento \\
+\hline
+\rftarget{11} & Pós-compra & Canal de suporte \\
+\hline
+\rftarget{12} & Pós-compra & Acompanhamento de status \\
+\hline
+\rftarget{13} & Pós-compra & Avaliação do serviço \\
+\hline
+\rftarget{14} & Fluxos alternativos & Notificação de problemas de impressão \\
+\hline
+\rftarget{15} & Fluxos alternativos & Notificação de problemas de envio \\
+\hline
+\rftarget{16} & Fluxos alternativos & Notificação de ruptura de estoque \\
+\hline
+\rftarget{17} & Fluxos alternativos & Tratamento de erros de contato \\
+\hline
+\rftarget{18} & Preparação do pedido & Acesso a fichas técnicas \\
+\hline
+\rftarget{19} & Preparação do pedido & Pré-análise de manufaturabilidade (DFM) \\
+\hline
+\rftarget{20} & Pós-compra & Status de auditoria e revisão do projeto \\
+\hline
+\rftarget{21} & Preparação do pedido & Acabamento e pós-processamento \\
+\hline
+\rftarget{22} & Preparação do pedido & Serviços de montagem e inserções metálicas (com \textit{upload} de PDF) \\
+\hline
+\rftarget{23} & Preparação do pedido & Compra de componentes avulsos \\
+\hline
+\rftarget{24} & Preparação do pedido & Desconto progressivo por volume \\
+\hline
+\end{longtable}
+
+\begin{longtable}{|P{0.9cm}|P{2.3cm}|P{3.2cm}|P{6.6cm}|}
+\caption{Ameaças identificadas com o STRIDE. Fonte: Do Autor}
+\label{tab:ap-t}\\
+\hline
+\textbf{ID} & \textbf{Categoria} & \textbf{Componente} & \textbf{Ameaça} \\
+\hline
+\endfirsthead
+\hline
+\textbf{ID} & \textbf{Categoria} & \textbf{Componente} & \textbf{Ameaça} \\
+\hline
+\endhead
+\ttarget{01} & \textit{Spoofing} & Conta do usuário (\rf{01}) & Atacante obtém credenciais ou sequestra a sessão de um usuário legítimo \\
+\hline
+\ttarget{02} & \textit{Spoofing} & Suporte e dados de entrega (\rf{08}, \rf{11}) & Atacante se passa por um usuário junto ao suporte para alterar o endereço de entrega ou realizar transações \\
+\hline
+\ttarget{03} & \textit{Spoofing} & Painel interno de aprovação (\rf{20}) & Atacante se passa por técnico para acessar a plataforma interna de aprovação de projetos \\
+\hline
+\ttarget{04} & \textit{Spoofing} & Integração com a transportadora (\rf{07}) & Atacante falsifica a origem de requisições à API de logística para se passar por transportadora homologada \\
+\hline
+\ttarget{05} & \textit{Tampering} & Arquivo STL (\rf{02}) & Atacante intercepta ou altera o STL enviado para injetar defeitos estruturais ocultos ou conteúdo malicioso \\
+\hline
+\ttarget{06} & \textit{Tampering} & Status do pedido (\rf{10}, \rf{12}, \rf{14}, \rf{15}, \rf{20}) & Manipulação de parâmetros da requisição para alterar o status de pedidos de terceiros \\
+\hline
+\ttarget{07} & \textit{Tampering} & Orçamento (\rf{04}, \rf{05}, \rf{06}, \rf{23}) & Usuário altera requisições HTTP para adulterar o cálculo do orçamento, obtendo preços zerados ou descontos indevidos \\
+\hline
+\ttarget{08} & \textit{Tampering} & Desconto por volume (\rf{24}) & Adulteração dos parâmetros do desconto progressivo para obter abatimento sem atingir a quantidade mínima \\
+\hline
+\ttarget{09} & \textit{Tampering} & Laudo técnico DFM (\rf{20}) & Injeção de alterações maliciosas nas instruções e nos relatórios de avaliação técnica enviados ao usuário \\
+\hline
+\ttarget{10} & \textit{Repudiation} & Pagamento (\rf{08}) & Cliente alega ter pago sem que existam registros auditáveis ou comprovantes no \textit{gateway} \\
+\hline
+\ttarget{11} & \textit{Repudiation} & Cancelamento (\rf{10}) & Cliente contesta ter solicitado o cancelamento de um pedido por falta de logs de confirmação \\
+\hline
+\ttarget{12} & \textit{Repudiation} & Aprovação técnica (\rf{20}) & Técnico nega ter aprovado um modelo com falhas graves de manufaturabilidade \\
+\hline
+\ttarget{13} & \textit{Repudiation} & Avaliações (\rf{13}) & Usuário nega ter enviado uma avaliação ofensiva ou improcedente sobre o serviço \\
+\hline
+\ttarget{14} & \textit{Information Disclosure} & Armazenamento de arquivos STL (\rf{02}, \rf{03}) & Projetos confidenciais são expostos a terceiros por falhas de controle de acesso no armazenamento \\
+\hline
+\ttarget{15} & \textit{Information Disclosure} & Dados de pagamento (\rf{08}) & Dados de pagamento são expostos em logs indevidos ou por permissões mal configuradas na API de \textit{checkout} \\
+\hline
+\ttarget{16} & \textit{Information Disclosure} & Histórico, cadastro e laudos (\rf{09}, \rf{10}, \rf{20}) & Histórico de compras, dados de entrega ou laudos técnicos de outros clientes são expostos \\
+\hline
+\ttarget{17} & \textit{Information Disclosure} & Desenhos técnicos em PDF (\rf{22}) & Acesso não autorizado a desenhos técnicos com segredos industriais e instruções de montagem \\
+\hline
+\ttarget{18} & \textit{Denial of Service} & Autenticação (\rf{01}) & Ataques de força bruta no login indisponibilizam o acesso de usuários legítimos \\
+\hline
+\ttarget{19} & \textit{Denial of Service} & Envio e armazenamento (\rf{02}) & Envio massivo de arquivos maliciosos, \textit{zip bombs} ou modelos com milhões de polígonos para esgotar armazenamento e processamento \\
+\hline
+\ttarget{20} & \textit{Denial of Service} & Servidores de processamento (\rf{03}, \rf{05}, \rf{06}, \rf{19}) & Requisições concorrentes de modelos de alta densidade sobrecarregam renderização, fatiamento e análise DFM \\
+\hline
+\ttarget{21} & \textit{Elevation of Privilege} & Servidores de processamento (\rf{02}, \rf{03}) & Execução remota de código por vulnerabilidades no fatiador ou no visualizador 3D ao processar o STL \\
+\hline
+\ttarget{22} & \textit{Elevation of Privilege} & Controle de acesso do painel (\rf{19}, \rf{20}) & Usuário comum contorna os controles para aprovar a análise técnica das próprias peças ou acessar o painel administrativo \\
+\hline
+\end{longtable}
+
+\newpage
+\begin{longtable}{|P{0.9cm}|P{2.6cm}|P{2.8cm}|P{4.2cm}|P{2.1cm}|}
+\caption{Casos de abuso. Fonte: Do Autor}
+\label{tab:ap-ca}\\
+\hline
+\textbf{ID} & \textbf{Caso} & \textbf{Ator} & \textbf{Objetivo} & \textbf{STRIDE} \\
+\hline
+\endfirsthead
+\hline
+\textbf{ID} & \textbf{Caso} & \textbf{Ator} & \textbf{Objetivo} & \textbf{STRIDE} \\
+\hline
+\endhead
+\catarget{01} & Roubo de projeto confidencial & Concorrente ou atacante interessado em espionagem industrial & Obter arquivos STL e desenhos técnicos de projetos de outros clientes & \textit{Information Disclosure} \\
+\hline
+\catarget{02} & Arquivo STL malicioso & Atacante externo com conta de cliente & Executar código nos servidores de processamento & \textit{Elevation of Privilege}, \textit{Information Disclosure}, \textit{Tampering} \\
+\hline
+\catarget{03} & Alteração do valor do pedido & Cliente mal-intencionado & Receber peças pagando menos do que o valor real & \textit{Tampering} \\
+\hline
+\catarget{04} & Desvio de entrega pelo suporte & Golpista com dados pessoais da vítima & Receber uma peça já paga por outro cliente & \textit{Spoofing} \\
+\hline
+\catarget{05} & Autoaprovação da revisão técnica & Cliente com conhecimento técnico & Liberar a própria peça para produção sem passar pela revisão técnica & \textit{Elevation of Privilege}, \textit{Tampering} \\
+\hline
+\catarget{06} & Cancelamento de pedidos de outros clientes & Cliente concorrente da vítima & Atrasar a produção de um concorrente que usa a mesma plataforma & \textit{Tampering}, \textit{Repudiation} \\
+\hline
+\catarget{07} & Sobrecarga do processamento de modelos & Atacante externo & Tornar o sistema indisponível para os demais clientes & \textit{Denial of Service} \\
+\hline
+\catarget{08} & Falso técnico aprova peça adulterada & Ex-funcionário ou atacante com credenciais de um técnico & Fazer com que uma peça defeituosa seja aprovada e entregue ao cliente & \textit{Spoofing}, \textit{Tampering}, \textit{Repudiation} \\
+\hline
+\end{longtable}
+
+\newpage
+{\setlength{\tabcolsep}{3pt}
+\begin{longtable}{|P{0.9cm}|P{4.0cm}|P{4.0cm}|P{1.6cm}|P{0.5cm}|P{0.5cm}|P{1.5cm}|}
+\caption{Registro de riscos. P é a probabilidade, I é o impacto e o nível vem do produto P x I. Fonte: Do Autor}
+\label{tab:ap-r}\\
+\hline
+\textbf{ID} & \textbf{Evento de risco} & \textbf{Vulnerabilidade ou condição} & \textbf{Origem} & \textbf{P} & \textbf{I} & \textbf{Nível} \\
+\hline
+\endfirsthead
+\hline
+\textbf{ID} & \textbf{Evento de risco} & \textbf{Vulnerabilidade ou condição} & \textbf{Origem} & \textbf{P} & \textbf{I} & \textbf{Nível} \\
+\hline
+\endhead
+\rrtarget{01} & Alguém entra na conta do cliente com credenciais vazadas ou sessão sequestrada (\rf{01}) & Não há MFA, limite de tentativas de login, alerta de acesso suspeito nem regras de sessão & \reft{01} & 3 & 3 & 9, alto \\
+\hline
+\rrtarget{02} & Golpista se passa pelo cliente no suporte e troca o endereço de entrega (\rf{11}) & O suporte confirma a identidade só com nome, CPF e número do pedido, sem confirmar pelo canal cadastrado & \reft{02}, \reca{04} & 3 & 3 & 9, alto \\
+\hline
+\rrtarget{03} & Atacante usa as credenciais de um técnico para entrar no painel interno (\rf{20}) & O painel não exige MFA nem restringe a rede de acesso, e a gestão das contas internas não está documentada & \reft{03}, \reca{08} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{04} & Alguém se passa pela transportadora e envia frete ou status de entrega falsos (\rf{07}) & O retorno de rastreio não tem autenticação de origem (assinatura HMAC, mTLS ou lista de IPs) & \reft{04} & 2 & 2 & 4, médio \\
+\hline
+\rrtarget{05} & O STL é alterado no envio ou no armazenamento antes do fatiamento (\rf{02}) & Não há conferência de integridade (\textit{hash}) entre envio, armazenamento e produção, e o uso de TLS não está especificado & \reft{05}, \reca{02} & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{06} & Cliente cancela pedidos de outros clientes ou altera o status deles (\rf{10}, \rf{12}, \rf{20}) & Os números de pedido são sequenciais e o servidor não confere o dono do pedido (IDOR) & \reft{06}, \reca{06} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{07} & Cliente altera o preço na requisição de \textit{checkout} (\rf{06}, \rf{23}) & O servidor pode aceitar preço, material ou quantidade enviados pelo navegador sem refazer o cálculo & \reft{07}, \reca{03} & 3 & 3 & 9, alto \\
+\hline
+\rrtarget{08} & Cliente informa uma quantidade falsa para ganhar o desconto progressivo (\rf{24}) & O desconto usa parâmetros enviados pelo cliente, sem conferir a quantidade paga & \reft{08}, \reca{03} & 3 & 2 & 6, médio \\
+\hline
+\rrtarget{09} & O laudo DFM é alterado antes de chegar ao cliente (\rf{19}, \rf{20}) & O laudo fica no armazenamento sem conferência de integridade nem histórico de versões, e as edições não registram o autor & \reft{09}, \reca{08} & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{10} & Cliente contesta um pagamento e não há registro que comprove a transação (\rf{08}) & O ID da transação no \textit{gateway} não é vinculado ao pedido e não há conciliação & \reft{10} & 2 & 2 & 4, médio \\
+\hline
+\rrtarget{11} & Cliente nega ter pedido o cancelamento (\rf{10}) & O cancelamento não registra usuário, data e IP e não gera confirmação no canal cadastrado & \reft{11}, \reca{06} & 3 & 2 & 6, médio \\
+\hline
+\rrtarget{12} & Técnico nega ter aprovado um projeto com falha (\rf{20}) & As aprovações não ficam registradas de forma nominal e imutável, e a produção pode usar contas compartilhadas & \reft{12}, \reca{08} & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{13} & Usuário nega ter escrito uma avaliação ofensiva (\rf{13}) & A avaliação não fica registrada junto à conta e à sessão que a enviaram & \reft{13} & 2 & 1 & 2, baixo \\
+\hline
+\rrtarget{14} & Usuário baixa o STL de outros clientes trocando o identificador na URL (\rf{02}, \rf{03}) & Os arquivos são acessados por URL previsível ou pública, sem URL pré-assinada e sem conferência do dono & \reft{14}, \reca{01} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{15} & Dados de pagamento aparecem em logs ou na API de \textit{checkout} (\rf{08}) & Não há mascaramento nos logs, e as permissões da API de \textit{checkout} não foram definidas & \reft{15} & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{16} & Usuário consulta histórico, cadastro ou laudos de outros clientes (\rf{09}, \rf{10}, \rf{20}) & O mesmo IDOR do \rr{06}, agora em consultas, com IDs sequenciais & \reft{16} & 3 & 3 & 9, alto \\
+\hline
+\rrtarget{17} & Desenhos técnicos em PDF, com segredos industriais, são acessados sem autorização (\rf{22}) & Os PDFs ficam no mesmo armazenamento do \rr{14}, sem separação por cliente, e os técnicos acessam todos os arquivos & \reft{17}, \reca{01} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{18} & Tentativas de força bruta no login bloqueiam usuários legítimos (\rf{01}) & Não há limite de tentativas por IP ou por conta, e um bloqueio mal desenhado pode impedir o acesso de terceiros & \reft{18} & 3 & 2 & 6, médio \\
+\hline
+\rrtarget{19} & Envio em massa de arquivos, \textit{zip bombs} e modelos gigantes esgotam armazenamento e processamento (\rf{02}) & Não há limite de tamanho, de envios por conta nem de espaço, e o formato não é validado antes da gravação & \reft{19}, \reca{07} & 3 & 3 & 9, alto \\
+\hline
+\rrtarget{20} & Modelos de alta densidade enviados ao mesmo tempo sobrecarregam renderização, fatiamento e DFM (\rf{03}, \rf{05}, \rf{06}, \rf{19}) & O processamento não tem fila, cota por usuário, limite de polígonos nem tempo máximo por tarefa & \reft{20}, \reca{07} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{21} & STL malicioso explora uma falha do fatiador ou do visualizador e executa código no servidor (\rf{02}, \rf{03}) & Bibliotecas de terceiros leem arquivos não confiáveis fora de ambiente isolado, e os servidores têm acesso amplo ao armazenamento & \reft{21}, \reca{02} & 2 & 4 & 8, alto \\
+\hline
+\rrtarget{22} & Cliente aprova a revisão técnica da própria peça ou acessa funções administrativas (\rf{19}, \rf{20}) & A permissão é verificada só na interface, e o servidor não confere o perfil nas rotas de aprovação e administração & \reft{22}, \reca{05} & 3 & 4 & 12, crítico \\
+\hline
+\rrtarget{23} & Uma confirmação de pagamento falsa libera o pedido para produção (\rf{08}) & O pedido pode ser marcado como pago pelo retorno do navegador ou por notificação cuja assinatura não é validada & TC01 & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{24} & Script escondido em mensagem, avaliação ou nome de arquivo roda no painel interno (XSS armazenado) e rouba a sessão de um técnico ou administrador (\rf{11}, \rf{13}) & O painel exibe conteúdo enviado pelo cliente sem codificação de saída e sem \textit{Content Security Policy} & TC02 & 2 & 4 & 8, alto \\
+\hline
+\rrtarget{25} & Os logs de auditoria são alterados ou apagados por alguém da equipe ou por um processo comprometido & Os logs ficam na mesma base e com as mesmas permissões da aplicação, sem armazenamento que só aceite inclusões e sem cópia externa & TC03 & 2 & 3 & 6, médio \\
+\hline
+\rrtarget{26} & PDF malicioso (\rf{22}) aberto pelo técnico compromete a máquina dele & Os PDFs dos clientes são abertos diretamente, sem conversão, limpeza ou visualização isolada & TC04 & 2 & 3 & 6, médio \\
+\hline
+\end{longtable}}
+
+{\setlength{\tabcolsep}{3pt}
+\begin{longtable}{|P{0.9cm}|P{7.2cm}|P{2.6cm}|P{2.6cm}|}
+\caption{Catálogo de controles. Fonte: Do Autor}
+\label{tab:ap-c}\\
+\hline
+\textbf{ID} & \textbf{Controle} & \textbf{Função NIST} & \textbf{Responsável} \\
+\hline
+\endfirsthead
+\hline
+\textbf{ID} & \textbf{Controle} & \textbf{Função NIST} & \textbf{Responsável} \\
+\hline
+\endhead
+\rctarget{01} & Toda rota da API passa por um único ponto de autorização, que nega por padrão e confere se o pedido, o arquivo ou o laudo pertence ao usuário. Técnicos só acessam os pedidos atribuídos a eles & \textit{Protect} (PR.AA) & Back-end \\
+\hline
+\rctarget{02} & Pedidos e arquivos são identificados por UUID v4, e chamados, tarefas e eventos por UUID v7. O número exibido ao cliente não serve para buscar o recurso & \textit{Protect} (PR.DS) & Back-end \\
+\hline
+\rctarget{03} & O armazenamento não tem objeto público. A API gera uma URL pré-assinada válida por 5 minutos, depois da conferência do \rc{01} & \textit{Protect} (PR.DS, PR.AA) & Infraestrutura e Back-end \\
+\hline
+\rctarget{04} & Os quatro perfis são conferidos no servidor em todas as rotas de aprovação, edição de laudo e administração, sem depender do que a interface mostra & \textit{Protect} (PR.AA) & Back-end \\
+\hline
+\rctarget{05} & O painel interno fica em endereço separado, acessível só pela VPN ou por lista de IPs, com login por SSO e MFA para todos os perfis internos & \textit{Protect} (PR.AA) & Infraestrutura e Segurança \\
+\hline
+\rctarget{06} & Conta interna só é criada a pedido do gestor e com perfil aprovado pela segurança. Os acessos são revisados a cada três meses e removidos no dia do desligamento, e contas compartilhadas são proibidas & \textit{Govern} (GV.RR), \textit{Protect} (PR.AA) & Diretoria e Segurança \\
+\hline
+\rctarget{07} & O login limita tentativas por conta e por IP, com espera crescente e CAPTCHA depois de 5 falhas, sem bloqueio permanente. O cliente recebe aviso de login em dispositivo novo e pode ativar o MFA & \textit{Protect} (PR.AA), \textit{Detect} (DE.CM) & Back-end \\
+\hline
+\rctarget{08} & Sessões expiram após 30 minutos sem uso no painel e 7 dias no site do cliente. O \textit{token} é trocado a cada login e revogado no logout, e os cookies usam \texttt{HttpOnly}, \texttt{Secure} e \texttt{SameSite} & \textit{Protect} (PR.AA) & Back-end \\
+\hline
+\rctarget{09} & Tudo o que o painel exibe vindo do cliente passa por codificação de saída, e as páginas do painel usam CSP sem \texttt{unsafe-inline} & \textit{Protect} (PR.PS) & Front-end \\
+\hline
+\rctarget{10} & O processamento usa fila com cota por conta (até 3 tarefas simultâneas). A API confere tamanho, formato e número de polígonos antes de gravar o arquivo e de criar a tarefa, e o escalonamento tem teto de custo & \textit{Protect} (PR.IR) & Back-end e Infraestrutura \\
+\hline
+\rctarget{11} & Os \textit{workers} rodam em contêineres descartáveis, sem rede, sem root e com tempo e memória máximos por tarefa. A credencial de cada um só lê o arquivo da tarefa, e os PDFs do \rf{22} são convertidos em imagem dentro do \textit{worker} & \textit{Protect} (PR.PS, PR.IR) & Infraestrutura \\
+\hline
+\rctarget{12} & As bibliotecas do fatiador, do visualizador e do conversor de PDF ficam inventariadas. A análise de dependências roda a cada \textit{build}, e falhas críticas são corrigidas em até 7 dias & \textit{Identify} (ID.AM, ID.RA), \textit{Govern} (GV.SC) & Segurança e Infraestrutura \\
+\hline
+\rctarget{13} & O \textit{checkout} recebe só identificadores. Preço, desconto progressivo e frete são recalculados no servidor, e a divergência com o valor enviado é registrada & \textit{Protect} (PR.DS), \textit{Detect} (DE.CM) & Back-end \\
+\hline
+\rctarget{14} & O pedido só é marcado como pago depois de consultar o \textit{gateway} ou validar a assinatura da notificação. O ID da transação fica vinculado ao pedido, e os pagamentos são conciliados todo dia com o extrato & \textit{Protect} (PR.DS), \textit{Detect} (DE.CM) & Back-end e Financeiro \\
+\hline
+\rctarget{15} & O retorno de rastreio é autenticado por assinatura HMAC, com uma chave por transportadora definida em contrato, e o status é confirmado na API da transportadora antes de avisar o cliente & \textit{Protect} (PR.AA), \textit{Govern} (GV.SC) & Back-end \\
+\hline
+\rctarget{16} & Todos os fluxos usam TLS 1.2 ou superior, e o banco e o armazenamento são criptografados em repouso. O \textit{hash} SHA-256 do STL é calculado no envio e conferido antes do fatiamento. Os laudos têm histórico de versões e guardam o \textit{hash} da versão enviada ao cliente & \textit{Protect} (PR.DS), \textit{Detect} (DE.CM) & Back-end e Infraestrutura \\
+\hline
+\rctarget{17} & O pagamento usa a página ou a tokenização de um \textit{gateway} certificado PCI DSS, e o contrato define a guarda dos comprovantes e a contestação. CPF, endereço, e-mail e dados de pagamento são mascarados nos logs & \textit{Protect} (PR.DS), \textit{Govern} (GV.SC) & Back-end e DPO \\
+\hline
+\rctarget{18} & O log de auditoria só aceita inclusões e fica fora da base e das permissões da aplicação. Registra quem, quando, o quê, o IP e os valores antes e depois das ações críticas, e cancelamentos e trocas de endereço são confirmados ao cliente & \textit{Protect} (PR.DS), \textit{Detect} (DE.CM), \textit{Respond} (RS.AN) & Infraestrutura e Back-end \\
+\hline
+\rctarget{19} & Regras de alerta sobre o log disparam em casos como enumeração de IDs, pico de envios, acesso interno fora do horário ou da rede e divergência na conciliação. O plano de resposta prevê revogar sessões, bloquear contas, investigar pelo log e comunicar clientes e ANPD & \textit{Detect} (DE.AE), \textit{Respond} (RS.MA, RS.AN, RS.CO) & Segurança \\
+\hline
+\rctarget{20} & Banco, armazenamento e uma cópia do log de auditoria têm \textit{backup} diário em outra conta. A recuperação inclui restaurar os dados, reprocessar os pedidos afetados, recriar os \textit{workers} a partir de imagens limpas e trocar as credenciais comprometidas & \textit{Recover} (RC.RP) & Infraestrutura \\
+\hline
+\rctarget{21} & O suporte só troca o endereço depois de confirmação pelo e-mail ou telefone cadastrado, e nenhuma troca é feita depois do despacho. Os atendentes são treinados contra engenharia social & \textit{Protect} (PR.AA, PR.AT) & Suporte \\
+\hline
+\rctarget{22} & A política de gestão de riscos adota os critérios de avaliação, define que a diretoria aprova toda aceitação de risco e prevê revisão do registro a cada seis meses e após cada incidente ou mudança grande & \textit{Govern} (GV.RM), \textit{Identify} (ID.RA) & Diretoria e Segurança \\
+\hline
+\end{longtable}}
+
+\end{document}
