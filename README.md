@@ -2,6 +2,9 @@
 
 Trabalho da disciplina de Modelagem de Software Seguro: a análise de segurança de uma plataforma de impressão 3D sob demanda, desde a modelagem de ameaças até o pipeline DevSecOps.
 
+- artigo disponível publicamente no repositório e no overleaf: [link overleaf](https://www.overleaf.com/project/6b08e04a390ee1f5871f2173/share#35542d56b743386d8986248b9407aa12f6a2e83e392e03f1)
+- slides disponível publicamente no repositório e no google slides: [link google slides](https://docs.google.com/presentation/d/15MTsQoV4o9fG3jf9Zvz14rJCz-rtuQPF9PcCKeBOT3Y/edit?usp=sharing)
+
 **Integrantes:**
 
 * Arthur Faria Silva
